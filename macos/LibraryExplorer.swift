@@ -97,7 +97,7 @@ private struct ExplorerItem: Identifiable {
         switch kind {
         case .folder,.directory:return "folder.fill"
         case .book:return "book.closed.fill"
-        case .document:return url?.pathExtension.lowercased()=="pdf" ? "doc.richtext" : "doc.text"
+        case .document:return url?.pathExtension.lowercased()=="ibook" ? "book.closed.fill" : url?.pathExtension.lowercased()=="pdf" ? "doc.richtext" : "doc.text"
         }
     }
     var isFolder: Bool {kind == .folder || kind == .directory}
@@ -118,6 +118,7 @@ private struct ExplorerEdit: Identifiable {
 private final class ExplorerModel: ObservableObject {
     let root: URL
     let openBook: (String)->Void
+    let openDocument: (URL)->Void
     @Published var organization=ExplorerOrganization()
     @Published var books:[ExplorerBook]=[]
     @Published var location:ExplorerLocation = .library
@@ -132,9 +133,11 @@ private final class ExplorerModel: ObservableObject {
     @Published var back:[ExplorerLocation]=[]
     @Published var forward:[ExplorerLocation]=[]
     @Published var selectedID:String?
-    private let supported:Set<String>=["pdf","epub","txt","md","rtf","rtfd","html","htm","docx","pptx","xlsx","png","jpg","jpeg","webp","gif","csv"]
-    init(root:URL,openBook:@escaping(String)->Void) {
-        self.root=root;self.openBook=openBook
+    @Published var placementBook:String?
+    private var sourceBooks:[String:[String:Any]]=[:]
+    private let supported:Set<String>=["pdf","epub","txt","md","rtf","rtfd","html","htm","docx","pptx","xlsx","png","jpg","jpeg","webp","gif","csv","ibook"]
+    init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void) {
+        self.root=root;self.openBook=openBook;self.openDocument=openDocument
         let file=root.appendingPathComponent("collections.json")
         if FileManager.default.fileExists(atPath:file.path) {
             do {
@@ -144,12 +147,25 @@ private final class ExplorerModel: ObservableObject {
             } catch {writable=false;issue=ExplorerIssue("Collections could not be loaded. The original file is preserved: "+error.localizedDescription)}
         }
         refreshBooks()
+        if let bookmark=UserDefaults.standard.data(forKey:"explorerArchiveBookmark") {
+            var stale=false
+            if let url=try? URL(resolvingBookmarkData:bookmark,options:[.withoutUI],relativeTo:nil,bookmarkDataIsStale:&stale) {
+                var directory:ObjCBool=false
+                let resolved=url.resolvingSymlinksInPath().standardizedFileURL
+                if FileManager.default.fileExists(atPath:resolved.path,isDirectory:&directory),directory.boolValue {
+                    archiveRoot=resolved
+                    activate(.archive(resolved))
+                    if stale,let renewed=try? resolved.bookmarkData(){UserDefaults.standard.set(renewed,forKey:"explorerArchiveBookmark")}
+                }
+            }
+        }
     }
     func refreshBooks() {
         do {
             let data=try Data(contentsOf:root.appendingPathComponent("state.json"))
             guard data.count<=12*1024*1024,let state=try JSONSerialization.jsonObject(with:data) as? [String:Any],
                   let lib=state["lib"] as? [String:Any],let source=lib["books"] as? [[String:Any]] else {throw ExplorerIssue("Saved library is unavailable")}
+            sourceBooks=source.reduce(into:[:]){result,b in if let id=b["id"] as? String{result[id]=b}}
             books=source.compactMap {b in
                 guard let id=b["id"] as? String,let title=b["title"] as? String,let chapters=b["chapters"] as? [[String:Any]] else{return nil}
                 return ExplorerBook(id:id,title:title,chapters:chapters.count,lessons:chapters.reduce(0){$0+($1["lessons"] as? [[String:Any]] ?? []).count})
@@ -204,10 +220,11 @@ private final class ExplorerModel: ObservableObject {
     }
     func chooseArchive(){
         let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.allowsMultipleSelection=false
-        panel.message="Choose your existing book folder. iBook browses it read-only and never uploads its contents."
+        panel.message="Choose your existing book folder. Original documents stay untouched; you can explicitly save iBook documents inside it."
         guard panel.runModal() == .OK,let url=panel.url else{return}
         let selected=url.resolvingSymlinksInPath().standardizedFileURL
         archiveRoot=selected
+        if let bookmark=try? selected.bookmarkData(){UserDefaults.standard.set(bookmark,forKey:"explorerArchiveBookmark")}
         // Remove stale navigation into the former archive.
         back.removeAll{if case .archive=$0{return true};return false}
         forward=[]
@@ -275,8 +292,32 @@ private final class ExplorerModel: ObservableObject {
             guard let url=item.url,permitted(url),supported.contains(url.pathExtension.lowercased()),
                   let v=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey]),v.isRegularFile==true,v.isSymbolicLink != true,v.isPackage != true else{return}
             // Open only an explicitly selected supported document, never applications or scripts.
-            if !NSWorkspace.shared.open(url){issue=ExplorerIssue("No application could open this document")}
+            if url.pathExtension.lowercased()=="ibook" {openDocument(url)}
+            else if !NSWorkspace.shared.open(url){issue=ExplorerIssue("No application could open this document")}
         }
+    }
+    func beginPlacement(_ id:String){
+        placementBook=id
+        if let base=archiveRoot {go(.archive(base))}else{chooseArchive()}
+    }
+    func saveBookHere(){
+        guard case .archive(let folder)=location,permitted(folder) else{return}
+        refreshBooks()
+        guard let id=placementBook,let raw=sourceBooks[id] else{issue=ExplorerIssue("Choose an iBook from the Library first.");return}
+        do {
+            let doc=try IBookDocument(book:raw)
+            let panel=NSSavePanel()
+            panel.directoryURL=folder
+            panel.nameFieldStringValue=IBookDocument.proposedName(doc.title)
+            panel.message="Save a complete offline iBook file in your actual library. Existing files are never overwritten."
+            guard panel.runModal() == .OK,let url=panel.url else{return}
+            guard permitted(url.deletingLastPathComponent()) else{throw ExplorerIssue("Choose a folder inside your selected archive")}
+            try doc.writeNew(to:url)
+            placementBook=nil
+            go(.archive(url.deletingLastPathComponent()))
+            loadDisk(url.deletingLastPathComponent())
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }catch{issue=ExplorerIssue(error.localizedDescription)}
     }
     func reveal(_ item:ExplorerItem){if let url=item.url,permitted(url){NSWorkspace.shared.activateFileViewerSelecting([url])}}
     func save(_ next:ExplorerOrganization){
@@ -367,7 +408,7 @@ private struct ExplorerView:View {
             }
             if model.archiveRoot != nil {sidebarRow("Change Archive…","folder.badge.plus",false){model.chooseArchive()}}
             Spacer()
-            Text("Local organization\nOriginal files stay untouched.").font(.caption).foregroundColor(.secondary).padding(12)
+            Text("Local archive\nOriginal documents stay untouched.").font(.caption).foregroundColor(.secondary).padding(12)
         }.padding(12).frame(width:222).frame(maxHeight:.infinity).background(.thinMaterial)
     }
     private func toolbarButton(_ symbol:String,_ help:String,_ action:@escaping()->Void)->some View {
@@ -397,7 +438,10 @@ private struct ExplorerView:View {
             Button(model.organization.favorites.contains(id) ? "Remove from Favorites":"Add to Favorites"){model.toggleFavorite(id)}.disabled(!model.writable)
             Button("Remove Empty Folder"){model.removeEmpty(id)}.disabled(!model.writable)
         }
-        if item.bookID != nil{Button("Move to Folder…"){model.move(item)}.disabled(!model.writable)}
+        if let id=item.bookID {
+            Button("Save iBook in Archive…"){model.beginPlacement(id)}
+            Button("Move to Collection…"){model.move(item)}.disabled(!model.writable)
+        }
         if item.url != nil{Button("Show in Finder"){model.reveal(item)}}
     }
     private func tile(_ item:ExplorerItem)->some View {
@@ -435,6 +479,14 @@ private struct ExplorerView:View {
             VStack(alignment:.leading,spacing:0){
                 toolbar
                 Divider()
+                if let id=model.placementBook {
+                    HStack{
+                        Text("Save "+(model.books.first{$0.id==id}?.title ?? "iBook")+" in this folder").font(.subheadline)
+                        Spacer()
+                        Button("Cancel"){model.placementBook=nil}
+                        Button("Save Here…"){model.saveBookHere()}.disabled(!model.isArchive)
+                    }.padding(12).background(mint.opacity(0.10))
+                }
                 VStack(alignment:.leading,spacing:6){
                     Text(model.title).font(.system(size:29,weight:.semibold))
                     Text(model.path).font(.caption).foregroundColor(.secondary).lineLimit(1)
@@ -455,21 +507,21 @@ private struct ExplorerView:View {
                     Text("\(model.items.count) items").font(.caption).foregroundColor(.secondary)
                     Spacer()
                     if let item=selected{Text(item.name).font(.caption).lineLimit(1);Button("Open"){model.open(item)}.keyboardShortcut(.defaultAction)}
-                    if model.isArchive{Text("Read-only archive").font(.caption).foregroundColor(.secondary)}
+                    if model.isArchive{Text("Original files protected").font(.caption).foregroundColor(.secondary)}
                 }.padding(14)
             }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(nsColor:.windowBackgroundColor))
         }.frame(minWidth:700,minHeight:480)
          .sheet(item:$model.edit){edit in ExplorerEditView(model:model,form:edit)}
-         .alert(item:$model.issue){issue in Alert(title:Text("Library Explorer"),message:Text(issue.message),dismissButton:.default(Text("OK")))}
+         .alert(item:$model.issue){issue in Alert(title:Text("Explorer"),message:Text(issue.message),dismissButton:.default(Text("OK")))}
     }
 }
 final class LibraryExplorer {
     private let model:ExplorerModel
     private let window:NSWindow
-    init(root:URL,openBook:@escaping(String)->Void){
-        model=ExplorerModel(root:root,openBook:openBook)
+    init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void){
+        model=ExplorerModel(root:root,openDocument:openDocument,openBook:openBook)
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:1040,height:680),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-        window.title="Library Explorer"
+        window.title="Explorer"
         window.isReleasedWhenClosed=false
         window.contentViewController=NSHostingController(rootView:ExplorerView(model:model))
         window.minSize=NSSize(width:700,height:480)

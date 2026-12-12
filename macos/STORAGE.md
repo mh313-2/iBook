@@ -1,0 +1,13 @@
+# iBook storage architecture
+
+## Goal
+One real user-controlled directory hierarchy shared with Finder; no compulsory proprietary folder layout. Interactive documents live beside PDFs, EPUBs and notes. Explorer is a view of that hierarchy, not an alternate filesystem.
+
+## Phase 1 (1.2)
+A single .ibook file is UTF-8 JSON: {"format":"com.foliostudio.ibook.document","version":1,"book":{...schema-1 book...}}. The book retains its original globally unique ID, all chapters and lesson IDs, full HTML, and any additional fields. Filename/location is presentation, never identity. Files remain independently readable after moving or renaming. The current GitHub aggregate and application state stay intact. Export is explicit, never overwrites a file; documents are opened offline using an isolated reader. The archive bookmark is local. Existing virtual collections are retained for compatibility.
+
+## Phase 2 (planned)
+Create a local per-document index (stable ID, relative path/bookmark, content digest, sync base digest). Scan a chosen root without following symlinks/packages; incremental metadata updates and indexed search rather than loading all files. Resolve Finder moves using stable IDs. Detect duplicate IDs, changes on both sides, missing documents and file conflicts. Never silently delete, relocate, upload or overwrite user data. Use atomic replacement and retain prior revision on explicit conflict resolution. One main reader for standalone and synced documents, preserving graph functionality, tabs and history.
+
+## Phase 3 (planned)
+GitHub stores a manifest and individual book documents, not an ever-growing aggregate. Keep paths logical and public-safe; local physical archive locations are private and never exported. Manifest references stable IDs and per-book digests; fetch only changed documents, validate before publishing a new local index, and retain offline copies. Stage migration with compatibility aggregate for old Android clients until both platforms adopt the new format; no destructive conversion or private-path upload. ChatGPT edits individual documents by stable ID in GitHub, with optimistic commit checks. Introduce authenticated upload only with explicit scope and user approval; local edits are not automatically published. Define conflict behavior and test migration, offline use, move/rename, concurrent updates, missing files and large libraries before enabling live managed sync.

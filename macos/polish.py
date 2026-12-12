@@ -167,7 +167,7 @@ function renderDesktopChrome(){
   for(const [id,label] of [['library','Library'],['search','Search'],['resume','Continue'],['ai','AI Studio']]){
     navigation.append(item(id,label,()=>id==='library'?go():setTab(id),tab===id||(id==='library'&&tab==='graph')));
   }
-  if (window.folioOpenBrowser) navigation.append(item('library','Library Explorer',()=>window.folioOpenBrowser(),false));
+  if (window.folioOpenBrowser) navigation.append(item('library','Explorer',()=>window.folioOpenBrowser(),false));
   sidebar.append(navigation,el('div','desktop-book-heading','Books'));
   const books=el('nav','desktop-books');books.setAttribute('aria-label','Books');
   for(const b of state.lib.books){

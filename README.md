@@ -24,6 +24,9 @@ Choose Archive to browse an existing local folder. This is read-only: packages, 
 
 Organization is stored separately in `~/Library/Application Support/iBook/collections.json`. It does not change `library.json` or synchronize to GitHub/Android. Keep a private copy of this file for backup; 1.0 recovery export does not contain it. The archive choice is session-local. Use Refresh after GitHub synchronization to update the Explorer's book list. The automated collection tests cover atomic persistence, cycles, duplicate sibling names and dangling references.
 
+## File-based library foundation (1.2)
+Explorer is now named Explorer. Choose your actual archive folder once; a local macOS bookmark remembers it. Right-click an existing iBook, choose Save iBook in Archive, browse to the destination, then Save Here. This creates a full .ibook JSON document containing the existing stable book ID, chapters and interactive lesson HTML. Files open from Explorer, File → Open iBook Document, or Finder (choose Open With → iBook if another app claims the extension). A separate offline document reader isolates lesson HTML in a sandboxed iframe and does not write to the main library. The saved document is a snapshot, not yet a live synchronized file. No existing documents are overwritten and no archive paths or contents are uploaded. See [storage architecture](macos/STORAGE.md).
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.

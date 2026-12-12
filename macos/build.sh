@@ -80,8 +80,22 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>iBook</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>iBook.icns</string>
-<key>CFBundleShortVersionString</key><string>1.1.1</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>iBook Interactive Document</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>LSItemContentTypes</key><array><string>com.foliostudio.ibook.document</string></array>
+<key>CFBundleTypeExtensions</key><array><string>ibook</string></array>
+<key>CFBundleTypeIconFile</key><string>iBook.icns</string>
+</dict></array>
+<key>UTExportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>com.foliostudio.ibook.document</string>
+<key>UTTypeDescription</key><string>iBook Interactive Document</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ibook</string></array></dict>
+</dict></array>
+<key>CFBundleShortVersionString</key><string>1.2.0</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -92,7 +106,7 @@ sdk=$(xcrun --sdk macosx --show-sdk-path)
 cp macos/iBook.swift "$tmp/main.swift"
 for arch in arm64 x86_64; do
   xcrun swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
-    -framework Cocoa -framework WebKit -framework CryptoKit -framework SwiftUI "$tmp/main.swift" macos/LibraryExplorer.swift -o "$tmp/ibook-$arch"
+    -framework Cocoa -framework WebKit -framework CryptoKit -framework SwiftUI "$tmp/main.swift" macos/LibraryExplorer.swift macos/IBookDocument.swift -o "$tmp/ibook-$arch"
 done
 lipo -create "$tmp/ibook-arm64" "$tmp/ibook-x86_64" -output "$app/MacOS/iBook"
 lipo "$app/MacOS/iBook" -verify_arch arm64 x86_64

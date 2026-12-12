@@ -1,6 +1,7 @@
 import Cocoa
 import WebKit
 import CryptoKit
+import UniformTypeIdentifiers
 
 private let repository = "mh313-2/iBook-s-Library"
 private let branch = "main"
@@ -17,6 +18,9 @@ private func object(_ data: Data) throws -> [String: Any] {
 }
 private func encode(_ value: [String: Any]) throws -> Data {
     try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+}
+func validatePortableBook(_ book: [String: Any]) throws {
+    try validate(["schema":1,"books":[book]])
 }
 private func validate(_ library: [String: Any]) throws {
     guard (library["schema"] as? Int) == 1,
@@ -377,6 +381,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     var bridge: Bridge!
     var lastWebRecovery: Date?
     var explorer: LibraryExplorer?
+    var documentWindows: [URL:IBookDocumentWindow] = [:]
+    var pendingDocuments: [URL] = []
+    var launchReady = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
             guard let index = Bundle.main.url(forResource: "index", withExtension: "html") else {
@@ -422,6 +429,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             makeMenus()
             web.loadFileURL(index, allowingReadAccessTo: index.deletingLastPathComponent())
             NSApp.activate(ignoringOtherApps: true)
+            launchReady = true
+            let queued = pendingDocuments
+            pendingDocuments.removeAll()
+            for url in queued { openDocument(url) }
             if let notice = bridge.recoveryNotice {
                 let alert = NSAlert()
                 alert.messageText = "iBook Recovery"
@@ -521,9 +532,34 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             } catch { NSAlert(error: error).beginSheetModal(for: self.window, completionHandler: nil) }
         }
     }
+    func application(_ application:NSApplication,open urls:[URL]) {
+        if !launchReady {pendingDocuments.append(contentsOf:urls);return}
+        for url in urls {openDocument(url)}
+    }
+    func openDocument(_ url:URL) {
+        guard url.isFileURL,url.pathExtension.lowercased()=="ibook" else{return}
+        let key=url.standardizedFileURL
+        if let existing=documentWindows[key]{existing.showWindow(nil);existing.window?.makeKeyAndOrderFront(nil);return}
+        do {
+            let doc=try IBookDocument(url:key)
+            let controller=try IBookDocumentWindow(document:doc,url:key,appearance:window?.appearance)
+            controller.onClose={ [weak self] in
+                DispatchQueue.main.async {self?.documentWindows.removeValue(forKey:key)}
+            }
+            documentWindows[key]=controller
+            controller.showWindow(nil)
+            controller.window?.makeKeyAndOrderFront(nil)
+        }catch{NSAlert(error:error).runModal()}
+    }
+    @objc func openBookDocument() {
+        let panel=NSOpenPanel()
+        panel.canChooseDirectories=false;panel.canChooseFiles=true;panel.allowsMultipleSelection=false
+        panel.allowedContentTypes=[.init(filenameExtension:"ibook") ?? .data]
+        if panel.runModal() == .OK,let url=panel.url{openDocument(url)}
+    }
     @objc func showExplorer() {
         if explorer == nil {
-            explorer = LibraryExplorer(root: bridge.root) { [weak self] id in
+            explorer = LibraryExplorer(root: bridge.root, openDocument: { [weak self] url in self?.openDocument(url) }) { [weak self] id in
                 guard let self = self else { return }
                 // Encode the ID as data, not executable JavaScript source.
                 guard let encoded = try? JSONSerialization.data(withJSONObject: [id]),
@@ -577,7 +613,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         appItem.submenu = appMenu
         let fileItem = NSMenuItem(); bar.addItem(fileItem)
         let fileMenu = NSMenu(title: "File")
-        let browser = fileMenu.addItem(withTitle: "Library Explorer", action: #selector(showExplorer), keyEquivalent: "l")
+        let open = fileMenu.addItem(withTitle: "Open iBook Document…", action: #selector(openBookDocument), keyEquivalent: "o")
+        open.target = self
+        let browser = fileMenu.addItem(withTitle: "Explorer", action: #selector(showExplorer), keyEquivalent: "l")
         browser.keyEquivalentModifierMask = [.command,.shift]
         browser.target = self
         fileMenu.addItem(.separator())
@@ -628,6 +666,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
     do {
         try selfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try explorerSelfTest()
+        try documentSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         exit(0)
     } catch {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
