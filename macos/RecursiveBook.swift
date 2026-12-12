@@ -173,6 +173,7 @@ final class RecursiveWriter:NSObject,WKScriptMessageHandlerWithReply{
 // Only a user-selected HTML file can be read. No JS-supplied path or URL.
 final class RecursiveImportBridge:NSObject,WKScriptMessageHandlerWithReply{
     weak var window:NSWindow?
+    weak var web:WKWebView?
     let testURL:URL?
     init(testURL:URL?=nil){self.testURL=testURL;super.init()}
     static func readHTML(_ url:URL)throws->[String:Any]{
@@ -191,7 +192,7 @@ final class RecursiveImportBridge:NSObject,WKScriptMessageHandlerWithReply{
             do{replyHandler(try Self.readHTML(url),nil)}catch{replyHandler(["ok":false,"error":error.localizedDescription],nil)}
         }
         if let fixture=testURL{finish(fixture);return}
-        guard let window=window else{replyHandler(["ok":false,"error":"Document window unavailable"],nil);return}
+        guard let window=web?.window ?? window,window.isVisible else{replyHandler(["ok":false,"error":"Document window unavailable"],nil);return}
         let panel=NSOpenPanel()
         panel.allowedContentTypes=[.html];panel.canChooseDirectories=false;panel.canChooseFiles=true;panel.allowsMultipleSelection=false
         panel.message="Choose a self-contained HTML lesson to embed in this iBook.";panel.prompt="Import"
@@ -217,7 +218,7 @@ final class RecursiveDocumentWindow:NSWindowController,WKNavigationDelegate,WKUI
         window.isReleasedWhenClosed=false;window.title=document.title;window.representedURL=url;window.appearance=appearance
         window.minSize=NSSize(width:460,height:460);window.contentView=web;window.center()
         super.init(window:window)
-        window.delegate=self;web.navigationDelegate=self;web.uiDelegate=self;importer.window=window
+        window.delegate=self;web.navigationDelegate=self;web.uiDelegate=self;importer.window=window;importer.web=web
         let dark=appearance?.bestMatch(from:[.darkAqua,.aqua]) != .aqua
         web.underPageBackgroundColor=dark ? .black:.white
         guard let resource=Bundle.main.url(forResource:"recursive",withExtension:"html") else{throw ExplorerIssue("Recursive interface missing")}
@@ -236,7 +237,7 @@ final class RecursiveDocumentWindow:NSWindowController,WKNavigationDelegate,WKUI
         decisionHandler(frame.isMainFrame ? (url=="about:blank" ? .allow:.cancel):(["about:blank","about:srcdoc"].contains(url) ? .allow:.cancel))
     }
     func webView(_ webView:WKWebView,runOpenPanelWith parameters:WKOpenPanelParameters,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping([URL]?)->Void){
-        guard frame.isMainFrame,frame.request.url?.absoluteString=="about:blank",let window=window else{completionHandler(nil);return}
+        guard frame.isMainFrame,frame.request.url?.absoluteString=="about:blank",let window=webView.window else{completionHandler(nil);return}
         let panel=NSOpenPanel();panel.allowedContentTypes=[.html];panel.canChooseDirectories=false;panel.allowsMultipleSelection=false
         panel.beginSheetModal(for:window){result in completionHandler(result == .OK ? panel.urls:nil)}
     }

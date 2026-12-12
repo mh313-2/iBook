@@ -134,8 +134,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ibook</string></array></dict>
 </dict></array>
-<key>CFBundleShortVersionString</key><string>1.12.0</string>
-<key>CFBundleVersion</key><string>23</string>
+<key>CFBundleShortVersionString</key><string>1.13.0</string>
+<key>CFBundleVersion</key><string>24</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -169,5 +169,6 @@ cmp "$app/Resources/library.json" "$roundtrip/Resources/library.json"
 # Native window lifetime regression; no user state or network needed.
 "$roundtrip/MacOS/iBook" --window-self-test
 "$roundtrip/MacOS/iBook" --recursive-ui-self-test
+"$roundtrip/MacOS/iBook" --workspace-ui-self-test "$roundtrip/Resources/library.json"
 echo "PASS: distributable ZIP extraction, executable permissions, architectures, signature, resources and recovery self-tests"
 shasum -a 256 dist/iBook-macOS-universal.zip > dist/iBook-macOS-universal.zip.sha256

@@ -661,27 +661,42 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         if !launchReady {pendingDocuments.append(contentsOf:urls);return}
         for url in urls {openDocument(url)}
     }
+    func presentInWorkspace(url:URL,title:String,controller:NSWindowController,editor:WKWebView,command:@escaping(String)->Void,close:@escaping()->Void){
+        ensureExplorer()
+        let session=ExplorerDocumentSession(url:url,title:title,controller:controller,web:editor,command:command,close:close)
+        explorer?.open(session,appearance:window?.appearance)
+    }
     func openDocument(_ url:URL) {
         guard url.isFileURL,url.pathExtension.lowercased()=="ibook" else{return}
         let key=url.standardizedFileURL
-        if let existing=documentWindows[key]{existing.showWindow(nil);existing.window?.makeKeyAndOrderFront(nil);return}
-        if let existing=recursiveWindows[key]{existing.showWindow(nil);existing.window?.makeKeyAndOrderFront(nil);return}
+        if let existing=documentWindows[key]{
+            presentInWorkspace(url:key,title:existing.window?.title ?? key.lastPathComponent,controller:existing,editor:existing.web,command:existing.command,close:{[weak existing] in existing?.close()});return
+        }
+        if let existing=recursiveWindows[key]{
+            presentInWorkspace(url:key,title:existing.window?.title ?? key.lastPathComponent,controller:existing,editor:existing.web,command:existing.command,close:{[weak existing] in existing?.close()});return
+        }
         do {
             let opened=try ArchiveDocument(url:key)
             if case .recursive(let document)=opened {
                 let controller=try RecursiveDocumentWindow(document:document,url:key,appearance:window?.appearance)
-                controller.onClose={ [weak self] in DispatchQueue.main.async{self?.recursiveWindows.removeValue(forKey:key)} }
-                recursiveWindows[key]=controller;controller.showWindow(nil);controller.window?.makeKeyAndOrderFront(nil);return
+                controller.onClose={ [weak self,weak controller] in DispatchQueue.main.async{
+                    guard let self=self,let controller=controller,self.recursiveWindows[key]===controller else{return}
+                    self.explorer?.remove(key);self.recursiveWindows.removeValue(forKey:key)
+                }}
+                recursiveWindows[key]=controller
+                presentInWorkspace(url:key,title:document.title,controller:controller,editor:controller.web,command:controller.command,close:{[weak controller] in controller?.close()});return
             }
             guard case .legacy(let doc)=opened else{return}
             let controller=try IBookDocumentWindow(document:doc,url:key,appearance:window?.appearance)
-            controller.onClose={ [weak self] in
-                DispatchQueue.main.async {self?.documentWindows.removeValue(forKey:key)}
+            controller.onClose={ [weak self,weak controller] in
+                DispatchQueue.main.async{
+                    guard let self=self,let controller=controller,self.documentWindows[key]===controller else{return}
+                    self.explorer?.remove(key);self.documentWindows.removeValue(forKey:key)
+                }
             }
             controller.onUpgrade={ [weak self] in self?.upgradeFlexibleFile(key) }
             documentWindows[key]=controller
-            controller.showWindow(nil)
-            controller.window?.makeKeyAndOrderFront(nil)
+            presentInWorkspace(url:key,title:doc.title,controller:controller,editor:controller.web,command:controller.command,close:{[weak controller] in controller?.close()})
         }catch{NSAlert(error:error).runModal()}
     }
     func createFlexibleFile(bookId:String?)throws{
@@ -711,6 +726,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         do{try createFlexibleFile(bookId:nil)}catch{NSAlert(error:error).runModal()}
     }
     @objc func upgradeCurrentFile(){
+        if let explorer=explorer,explorer.isKey,let url=explorer.activeURL,documentWindows[url] != nil{upgradeFlexibleFile(url);return}
         guard let key=NSApp.keyWindow,let pair=documentWindows.first(where:{$0.value.window===key}) else{
             let alert=NSAlert();alert.messageText="Open a local legacy iBook first";alert.informativeText="For an app-library book, use its menu to Save flexible local copy.";alert.runModal();return
         }
@@ -726,6 +742,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             alert.addButton(withTitle:"Upgrade and Open");alert.addButton(withTitle:"Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else{return}
             _=try upgradeLegacyFile(url:url,backupRoot:bridge.root.appendingPathComponent("document-edit-backups"),expected:raw)
+            explorer?.remove(url)
             if let prior=documentWindows.removeValue(forKey:url){prior.onClose=nil;prior.close()}
             openDocument(url);web.evaluateJavaScript("window.folioLibraryForeground && window.folioLibraryForeground()",completionHandler:nil)
         }catch{NSAlert(error:error).runModal()}
@@ -736,9 +753,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         panel.allowedContentTypes=[.init(filenameExtension:"ibook") ?? .data]
         if panel.runModal() == .OK,let url=panel.url{openDocument(url)}
     }
-    @objc func showExplorer() {
+    func ensureExplorer() {
         if explorer == nil {
-            explorer = LibraryExplorer(root: bridge.root, openDocument: { [weak self] url in self?.openDocument(url) }) { [weak self] id in
+            explorer = LibraryExplorer(root: bridge.root, openDocument: { [weak self] url in self?.openDocument(url) }, openBook: { [weak self] id in
                 guard let self = self else { return }
                 // Encode the ID as data, not executable JavaScript source.
                 guard let encoded = try? JSONSerialization.data(withJSONObject: [id]),
@@ -759,9 +776,14 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
                         self.explorer?.hide()
                     }
                 }
-            }
+            }, showLibrary:{[weak self] in
+                guard let self=self,let window=self.window else{return}
+                presentReaderWindow(window);self.explorer?.hide()
+            })
         }
-        explorer?.show(appearance: window.appearance)
+    }
+    @objc func showExplorer() {
+        ensureExplorer();explorer?.showFiles();explorer?.show(appearance:window.appearance)
     }
     @objc func showLocalData() {
         NSWorkspace.shared.open(bridge.root)
@@ -778,6 +800,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     @objc func search() { command("search") }
     @objc func sync() { command("sync") }
     func command(_ name: String) {
+        if let explorer=explorer,explorer.isKey{
+            if name=="library"{presentReaderWindow(window);explorer.hide();return}
+            if explorer.command(name){return}
+        }
         if let key=NSApp.keyWindow,let document=recursiveWindows.values.first(where:{$0.window===key}){document.command(name);return}
         if let key=NSApp.keyWindow,let document=documentWindows.values.first(where:{$0.window===key}) {
             document.command(name)
@@ -864,6 +890,10 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
         exit(1)
     }
+}
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--workspace-ui-self-test" {
+    do {try integratedWorkspaceSelfTest(seed:URL(fileURLWithPath:CommandLine.arguments[2]));exit(0)}
+    catch {FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8));exit(1)}
 }
 if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--recursive-ui-self-test" {
     do {try recursiveUISelfTest();exit(0)}

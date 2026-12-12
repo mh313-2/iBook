@@ -259,7 +259,7 @@ func documentEditingSelfTest(url:URL,document:IBookDocument,backupRoot:URL) thro
 // One editable document window, no shared library bridge or credentials.
 // Lesson scripts remain in opaque-origin sandboxed frames.
 final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,WKUIDelegate,NSWindowDelegate {
-    private let web:WKWebView
+    let web:WKWebView
     private let upgradeBridge=LegacyUpgradeBridge()
     var onUpgrade:(()->Void)? {didSet{upgradeBridge.action=onUpgrade}}
     var onClose:(()->Void)?
