@@ -59,7 +59,7 @@ function saveSharedRecursive(remote){
   native.rpc('sharedRecursiveSave',{bookId:remote.id,revision:remote.revision}).then(ok=>{if(ok)refreshUnifiedLibrary(true)}).catch(e=>notice(e.message));
 }
 function sharedRecursiveTile(row){
-  const n=row.remote,t=el('article','tile'),op=btn('',()=>saveSharedRecursive(n),'open'),details=el('div');
+  const n=row.remote,t=el('article','tile unified-shared-recursive'),op=btn('',()=>saveSharedRecursive(n),'open'),details=el('div');
   add(details,el('h3','',n.title),el('small','','Shared recursive · Save local copy'));
   op.append(details);t.append(op);
   const group=el('article','book-graph semantic-card');
@@ -86,6 +86,7 @@ patch("    const reply=await native.rpc('libraryDiscover',{});","""    const rem
     if(Array.isArray(remote))unifiedRemote=remote.filter(r=>r&&typeof r.id==='string'&&typeof r.title==='string'&&typeof r.revision==='string');
     const reply=await native.rpc('libraryDiscover',{});""")
 patch("JSON.stringify([unifiedSelected,unifiedComplete,unifiedFiles])","JSON.stringify([unifiedSelected,unifiedComplete,unifiedFiles,unifiedRemote])")
+patch("!results.querySelector('.unified-local')","!results.querySelector('.unified-local,.unified-shared-recursive')")
 
 main.write_text(source,encoding="utf-8")
 css=source[source.index("<style>")+7:source.index("</style>")]
