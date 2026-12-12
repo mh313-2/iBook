@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Derive a read-only single-document reader from the exact Mac interface."""
+"""Derive a file-backed single-document editor from the exact Mac interface."""
 from pathlib import Path
 import sys
 
@@ -12,22 +12,48 @@ def replace(old, new, count=1):
         raise ValueError("Unexpected document overlay anchor: " + old[:100])
     s = s.replace(old, new)
 
-# The document window has no native bridge, and uses private in-memory state.
+# Only a narrowly scoped document-save handler is installed. Navigation is in memory.
 replace("const channel=window.FolioBridge;", """const channel=null;
 const payload='__IBOOK_DOCUMENT_PAYLOAD__';
 const documentState=new TextDecoder().decode(Uint8Array.from(atob(payload),c=>c.charCodeAt(0)));
 const documentMemory=new Map([['ibook-graph-demo-v04',documentState]]);
 const localStorage={getItem:k=>documentMemory.get(k)??null,setItem:(k,v)=>documentMemory.set(k,String(v))};""")
-replace("if(githubApplying)throw Error('Library is updating; retry in a moment');", "if(JSON.stringify(next.lib)!==JSON.stringify(state.lib))throw Error('This document is read-only. Its file is unchanged.');if(githubApplying)throw Error('Library is updating; retry in a moment');")
+replace("if(githubApplying)throw Error('Library is updating; retry in a moment');", "if(JSON.stringify(next.lib)!==JSON.stringify(state.lib))throw Error('Use the document editor to save book changes');if(githubApplying)throw Error('Library is updating; retry in a moment');")
+replace("function update(fn){try{let next=clone(state);fn(next.lib,next);save(next);render()}catch(e){notice(e.message)}}", """let documentSaving=false;
+async function commitDocument(next, expected=JSON.stringify(state.lib)){
+  if(documentSaving)throw Error('A document save is in progress');
+  if(JSON.stringify(state.lib)!==expected)throw Error('The book changed; repeat the edit');
+  validate(next.lib);
+  if(next.lib.books.length!==1||next.lib.books[0].id!==state.lib.books[0].id)throw Error('A document must contain its original single book');
+  documentSaving=true;
+  try{
+    const reply=await window.webkit.messageHandlers.documentSave.postMessage(JSON.stringify(next.lib.books[0]));
+    if(!reply||reply.ok!==true)throw Error(reply?.error||'Document save failed');
+    state={...state,lib:next.lib};
+    localStorage.setItem('ibook-graph-demo-v04',JSON.stringify(state));
+    notice('Saved to iBook file');
+  }finally{documentSaving=false}
+}
+async function update(fn){try{let next=clone(state);fn(next.lib,next);await commitDocument(next);render()}catch(e){notice(e.message)}}""")
+replace("function attempt(fn){try{fn()}catch(e){notice(e.message)}}", "async function attempt(fn){try{await fn()}catch(e){notice(e.message)}}")
+# Change only the content editing callbacks, leaving synchronous navigation saves intact.
+start=s.index("function create(type){")
+end=s.index("function exportBackup()",start)
+chunk=s[start:end]
+assert chunk.count("save(n);")==6
+chunk=chunk.replace("()=>attempt(()=>{","()=>attempt(async()=>{").replace("save(n);","await commitDocument(n);")
+# HTML file reads can yield; reject an import if another edit happened meanwhile.
+chunk=chunk.replace("try{let n=clone(state);for(let f of files)", "try{let expected=JSON.stringify(state.lib),n=clone(state);for(let f of files)")
+chunk=chunk.replace("await commitDocument(n);render();notice('HTML imported')","await commitDocument(n,expected);render();notice('HTML imported')")
+s=s[:start]+chunk+s[end:]
 replace("state={lib:sample(),theme:'dark',last:null,base:null,url:''}}let tab=", "throw Error('Invalid document state: '+e.message)}let tab=")
-replace("p.append(grid,plus(mode))", "p.append(grid)")
-# Keep item menus useful for tabs, but not for edits.
-start=s.index("function menu(id){")
-end=s.index("function rename(id){",start)
-s=s[:start]+"""function menu(id){let e=find(id);if(!e)return;modal(e.title,d=>{
-  actions(d,btn('Close',()=>d.close()),btn('Open in new tab',()=>{d.close();if(e.type==='lesson')newWorkspaceTab({view:'lesson',lessonId:e.id});else newWorkspaceTab({view:'library',bookId:e.type==='book'?e.id:e.b.id,chapterId:e.type==='chapter'?e.id:null})},'primary'))
-})}
-"""+s[end:]
+# Restore the original chapter and lesson controls, but keep one book per file.
+replace("p.append(grid,plus(mode))", "p.append(grid);if(mode!=='book')p.append(plus(mode))")
+replace("function create(type){", "function create(type){if(type==='book')return;")
+replace("item('Delete '+e.type,()=>remove(id));", "if(e.type!=='book')item('Delete '+e.type,()=>remove(id));")
+replace("if(e.type!=='book')item('Move to another '+(e.type==='chapter'?'book':'chapter'),()=>move(id));", "if(e.type==='lesson')item('Move to another chapter',()=>move(id));")
+# Start directly at the real book's chapter list.
+replace("if(!workspace.length)workspace=[makeWorkspace()];", "if(!workspace.length)workspace=[makeWorkspace({view:'library',bookId:state.lib.books[0].id})];")
 # Document view does not offer shared-library backup/import or synchronization.
 start=s.index("function settings(p){")
 end=s.index("function diff(a,b)",start)
@@ -37,7 +63,7 @@ s=s[:start]+"""function settings(p){
   let row=el('div','row');
   for(let t of ['system','light','dark'])row.append(btn(t[0].toUpperCase()+t.slice(1),()=>attempt(()=>{save({...state,theme:t});render()}),state.theme===t?'primary':'secondary'));
   a.append(row);p.append(a);
-  let b=el('section','panel');add(b,el('h2','','Local document'),el('p','muted','Read-only file. Tabs, reading history and appearance apply to this window session. Reopen the file to read its latest saved revision.'));p.append(b);
+  let b=el('section','panel');add(b,el('h2','','Local document'),el('p','muted','Edits save to this iBook file. Tabs, reading history and appearance apply to this window session. Reopen the file if it changes elsewhere.'));p.append(b);
 }
 """+s[end:]
 replace("['resume','Continue'],['ai','AI Studio']", "['resume','Continue']",2)
@@ -47,8 +73,7 @@ replace("if(tab==='ai')ai(content);", "")
 replace("function setTab(t){", "function setTab(t){if(t==='ai')return;")
 replace("function desktopNavigate(action){", "function desktopNavigate(action){if(action==='ai'||action==='sync')return;")
 replace("top.insertBefore(quick,top.querySelector('.header-new-tab'));top.insertBefore(sync,quick);refreshDesktopSync();", "top.insertBefore(quick,top.querySelector('.header-new-tab'));const local=el('span','desktop-sync','Local document');top.insertBefore(local,quick);")
-# Don't offer an inaccessible file picker from the document reader.
-replace("m.setAttribute('aria-label','Manage '+e.title)", "m.setAttribute('aria-label','Open options for '+e.title)")
+# The native picker permits only explicitly chosen HTML lesson files.
 # Strict assertion: the shared sandbox and resource restrictions remain intact.
 assert "f.setAttribute('sandbox','allow-scripts')" in s
 assert "allow-same-origin" not in s

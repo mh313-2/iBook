@@ -99,7 +99,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>iBook.icns</string>
 <key>CFBundleDocumentTypes</key><array><dict>
 <key>CFBundleTypeName</key><string>iBook Interactive Document</string>
-<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>CFBundleTypeRole</key><string>Editor</string>
 <key>LSHandlerRank</key><string>Alternate</string>
 <key>LSItemContentTypes</key><array><string>com.foliostudio.ibook.document</string></array>
 <key>CFBundleTypeExtensions</key><array><string>ibook</string></array>
@@ -111,8 +111,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ibook</string></array></dict>
 </dict></array>
-<key>CFBundleShortVersionString</key><string>1.6.1</string>
-<key>CFBundleVersion</key><string>13</string>
+<key>CFBundleShortVersionString</key><string>1.6.2</string>
+<key>CFBundleVersion</key><string>14</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>

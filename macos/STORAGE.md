@@ -26,3 +26,6 @@ The standalone document window uses a generated variant of the same bundled Mac 
 
 ## Local creation (1.6.1)
 Physical archive folders expose Add iBook: create a new stable identity, embed an HTML lesson, import a portable document, or place a shared book. Creation validates the destination and refuses overwrite, keeps existing content unchanged, and never publishes private files. Local-only books are not enrolled in managed GitHub synchronization.
+
+## Direct editing (1.6.2)
+Single-document UI restores main editor actions and uses a narrowly scoped native document writer, with stable identity, exact-byte conflict checking, prior-revision backup and acknowledged saves. It does not expose the shared library bridge. Empty creation starts without chapters; existing content is not migrated or removed. Local edits are never uploaded automatically.

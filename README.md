@@ -42,6 +42,9 @@ Opening an .ibook from Finder or Explorer now uses the same graph, navigation, s
 ## Local book creation (1.6.1)
 In Explorer, choose your archive, navigate to any real folder and use Add iBook. New iBook creates a local document with a new permanent ID and an empty first chapter; New iBook from HTML embeds an existing UTF-8 self-contained HTML lesson (up to 512 KiB). Import iBook File copies a validated existing document with its original ID, and Save from Shared Library places an existing shared book. These actions write a real .ibook file to the displayed folder with no overwrite, refresh the folder and index, and do not upload or automatically link the file. Imported duplicates remain subject to duplicate-ID protection. Standalone documents remain read-only in the reader; editing additional chapters and lessons is not yet implemented.
 
+## Direct document editing (1.6.2)
+New empty iBooks contain no automatically created chapters. Opening a standalone file starts at its chapter list and uses the main reader's chapter/lesson creation, HTML import, editing, rename, reorder and deletion controls. The isolated main frame may save only the already-opened book. A native coordinated write checks the original bytes, preserves the permanent book ID and backs up the previous revision in document-edit-backups before atomic replacement. The interface awaits the write result. External modifications require reopening; existing linked books with local changes are protected by the managed-sync baseline. No upload or changes to other books. Existing Chapter 1 entries are preserved and can be deleted manually. Tabs and history are still session-local.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.

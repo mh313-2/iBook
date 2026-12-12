@@ -1,6 +1,7 @@
 import AppKit
 import WebKit
 import Foundation
+import UniformTypeIdentifiers
 
 // Each file contains the full book, not a pointer to the aggregated cache.
 struct IBookDocument {
@@ -41,7 +42,7 @@ struct IBookDocument {
         if let html=html {
             lessons=[["id":identity(),"title":lessonTitle,"html":html]]
         }else{lessons=[]}
-        let chapters:[[String:Any]]=[["id":identity(),"title":chapterTitle,"lessons":lessons]]
+        let chapters:[[String:Any]]=html == nil ? [] : [["id":identity(),"title":chapterTitle,"lessons":lessons]]
         return try IBookDocument(book:["id":identity(),"title":title,"chapters":chapters])
     }
     // Store exactly one new document in a real folder. No directory creation,
@@ -117,20 +118,105 @@ func documentSelfTest(seed:URL) throws {
     guard rejected else{throw ExplorerIssue("Local creation escaped archive")}
     let blank=try IBookDocument.create(title:"Empty book")
     let blankURL=try blank.createIn(folder:nested,archive:canonical)
-    guard try IBookDocument(url:blankURL).id==blank.id else{throw ExplorerIssue("Empty book creation failed")}
+    let empty=try IBookDocument(url:blankURL)
+    guard empty.id==blank.id,(empty.book["chapters"] as? [[String:Any]])?.isEmpty==true else{throw ExplorerIssue("Empty book creation failed")}
+    try documentEditingSelfTest(url:blankURL,document:empty,backupRoot:canonical.appendingPathComponent("Edit backups"))
     print("PASS: self-contained book document, round trip, overwrite rejection, Finder-style move and rename, invalid input rejection, new local book and HTML lesson creation")
 }
 
-// Standalone document reader: no shared library writes, no native bridge,
-// no credentials, no external resource loading. Lesson scripts run only in an
-// opaque-origin sandboxed iframe.
-final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,NSWindowDelegate {
+// Only the already-opened document can be changed. Compare exact original
+// bytes before replacing it, coordinate with Finder/editors, and retain a backup.
+final class DocumentWriter:NSObject,WKScriptMessageHandlerWithReply {
+    let url:URL
+    let identity:String
+    let backupRoot:URL
+    private var expected:Data
+    init(url:URL,document:IBookDocument,backupRoot:URL) throws {
+        self.url=url.standardizedFileURL
+        self.identity=document.id
+        self.backupRoot=backupRoot
+        let raw=try Data(contentsOf:url)
+        let current=try IBookDocument(data:raw)
+        guard try current.data()==document.data() else{throw ExplorerIssue("Book changed while opening; reopen it")}
+        expected=raw
+        super.init()
+    }
+    func save(book:[String:Any]) throws {
+        let next=try IBookDocument(book:book)
+        guard next.id==identity else{throw ExplorerIssue("Cannot replace the book identity")}
+        let replacement=try next.data()
+        let coordinator=NSFileCoordinator(filePresenter:nil)
+        var coordinationError:NSError?
+        var failure:Error?
+        coordinator.coordinate(writingItemAt:url,options:.forReplacing,error:&coordinationError){ target in
+            do{
+                guard target.standardizedFileURL==url,
+                      target.resolvingSymlinksInPath().standardizedFileURL==url.resolvingSymlinksInPath().standardizedFileURL else{
+                    throw ExplorerIssue("Document moved; reopen it")
+                }
+                let v=try target.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+                guard v.isRegularFile==true,v.isSymbolicLink != true,(v.fileSize ?? Int.max)<=IBookDocument.maxBytes else{throw ExplorerIssue("Document unavailable; reopen it")}
+                let current=try Data(contentsOf:target)
+                guard current==expected else{throw ExplorerIssue("The file changed outside this window. Reopen it before editing.")}
+                let prior=try IBookDocument(data:current)
+                guard prior.id==identity else{throw ExplorerIssue("Document identity changed")}
+                if try prior.data()==replacement{return}
+                try FileManager.default.createDirectory(at:backupRoot,withIntermediateDirectories:true)
+                try current.write(to:backupRoot.appendingPathComponent(identity+"-"+UUID().uuidString+".ibook"),options:.withoutOverwriting)
+                guard try Data(contentsOf:target)==current else{throw ExplorerIssue("Document changed during save")}
+                try replacement.write(to:target,options:.atomic)
+                expected=replacement
+            }catch{failure=error}
+        }
+        if let error=coordinationError{throw error}
+        if let error=failure{throw error}
+    }
+    func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,replyHandler:@escaping(Any?,String?)->Void){
+        guard message.name=="documentSave",message.frameInfo.isMainFrame,
+              message.frameInfo.request.url?.absoluteString=="about:blank",
+              let raw=message.body as? String,raw.utf8.count<=IBookDocument.maxBytes,
+              let book=(try? JSONSerialization.jsonObject(with:Data(raw.utf8))) as? [String:Any] else{
+            replyHandler(["ok":false,"error":"Invalid document save request"],nil);return
+        }
+        do{try save(book:book);replyHandler(["ok":true],nil)}
+        catch{replyHandler(["ok":false,"error":error.localizedDescription],nil)}
+    }
+}
+func documentEditingSelfTest(url:URL,document:IBookDocument,backupRoot:URL) throws {
+    let writer=try DocumentWriter(url:url,document:document,backupRoot:backupRoot)
+    let before=try Data(contentsOf:url)
+    var book=document.book
+    book["chapters"]=[["id":"test-chapter","title":"My chapter","lessons":[["id":"test-lesson","title":"My lesson","html":"<h1>Lesson</h1>"]]]]
+    try writer.save(book:book)
+    let saved=try IBookDocument(url:url)
+    guard saved.id==document.id,try saved.data()==IBookDocument(book:book).data() else{throw ExplorerIssue("Document edit not persisted")}
+    let backups=try FileManager.default.contentsOfDirectory(at:backupRoot,includingPropertiesForKeys:nil)
+    guard backups.count==1,try Data(contentsOf:backups[0])==before else{throw ExplorerIssue("Edit backup missing")}
+    var invalid=book;invalid["id"]="different"
+    var rejected=false
+    do{try writer.save(book:invalid)}catch{rejected=true}
+    guard rejected else{throw ExplorerIssue("Identity change accepted")}
+    var external=book;external["title"]="External edit"
+    let externalData=try IBookDocument(book:external).data()
+    try externalData.write(to:url,options:.atomic)
+    rejected=false
+    do{try writer.save(book:book)}catch{rejected=true}
+    guard rejected,try Data(contentsOf:url)==externalData else{throw ExplorerIssue("External edit overwritten")}
+    print("PASS: direct chapter and lesson edits, stable document identity, revision backup and external-change protection")
+}
+
+// One editable document window, no shared library bridge or credentials.
+// Lesson scripts remain in opaque-origin sandboxed frames.
+final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,WKUIDelegate,NSWindowDelegate {
     private let web:WKWebView
     var onClose:(()->Void)?
     init(document:IBookDocument,url:URL,appearance:NSAppearance?) throws {
         let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically=false
+        let support=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
+        let writer=try DocumentWriter(url:url,document:document,backupRoot:support.appendingPathComponent("iBook/document-edit-backups",isDirectory:true))
+        config.userContentController.addScriptMessageHandler(writer,contentWorld:.page,name:"documentSave")
         web=WKWebView(frame:.zero,configuration:config)
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1050,height:800),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.isReleasedWhenClosed=false
@@ -142,6 +228,7 @@ final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,NSWindow
         super.init(window:window)
         window.delegate=self
         web.navigationDelegate=self
+        web.uiDelegate=self
         let dark=appearance?.bestMatch(from:[.darkAqua,.aqua]) != .aqua
         let state:[String:Any]=["lib":["schema":1,"books":[document.book]],"theme":dark ? "dark":"light","last":NSNull(),"base":NSNull(),"url":""]
         let payload=try JSONSerialization.data(withJSONObject:state,options:[.sortedKeys]).base64EncodedString()
@@ -161,6 +248,14 @@ final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,NSWindow
         web.evaluateJavaScript("window.folioMacCommand && window.folioMacCommand('\(name)')",completionHandler:nil)
     }
     func windowWillClose(_ notification:Notification){onClose?()}
+    func webView(_ webView:WKWebView,runOpenPanelWith parameters:WKOpenPanelParameters,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping([URL]?)->Void){
+        guard frame.isMainFrame else{completionHandler(nil);return}
+        let panel=NSOpenPanel()
+        panel.canChooseFiles=true;panel.canChooseDirectories=false
+        panel.allowsMultipleSelection=parameters.allowsMultipleSelection
+        panel.allowedContentTypes=[.html]
+        completionHandler(panel.runModal() == .OK ? panel.urls:nil)
+    }
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
         guard let frame=action.targetFrame,let url=action.request.url else{decisionHandler(.cancel);return}
         let blank=url.absoluteString=="about:blank"
