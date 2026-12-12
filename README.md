@@ -27,6 +27,9 @@ Organization is stored separately in `~/Library/Application Support/iBook/collec
 ## File-based library foundation (1.2)
 Explorer is now named Explorer. Choose your actual archive folder once; a local macOS bookmark remembers it. Right-click an existing iBook, choose Save iBook in Archive, browse to the destination, then Save Here. This creates a full .ibook JSON document containing the existing stable book ID, chapters and interactive lesson HTML. Files open from Explorer, File → Open iBook Document, or Finder (choose Open With → iBook if another app claims the extension). A separate offline document reader isolates lesson HTML in a sandboxed iframe and does not write to the main library. The saved document is a snapshot, not yet a live synchronized file. No existing documents are overwritten and no archive paths or contents are uploaded. See [storage architecture](macos/STORAGE.md).
 
+## Archive indexing (1.3)
+Explorer scans the selected root for .ibook files on a utility queue. All iBook Files shows paths and whether content matches the saved shared library, differs, or has no shared counterpart. Duplicate IDs groups copies by stable ID; Not Found in Archive lists shared books absent from a completed scan. Refresh manually or keep Explorer visible for a 45-second refresh. Renames/moves inside the root are rediscovered. Scans skip hidden items, packages, aliases and symlinks; incomplete scans are marked, and scan limits are 100,000 entries and 10,000 valid books. Index is in-memory and rebuilt each scan, not a persistent incremental cache. No files are updated or uploaded by scanning.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.

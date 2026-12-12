@@ -667,6 +667,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
         try selfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try explorerSelfTest()
         try documentSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
+        try archiveIndexSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         exit(0)
     } catch {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))

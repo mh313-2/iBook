@@ -6,7 +6,10 @@ One real user-controlled directory hierarchy shared with Finder; no compulsory p
 ## Phase 1 (1.2)
 A single .ibook file is UTF-8 JSON: {"format":"com.foliostudio.ibook.document","version":1,"book":{...schema-1 book...}}. The book retains its original globally unique ID, all chapters and lesson IDs, full HTML, and any additional fields. Filename/location is presentation, never identity. Files remain independently readable after moving or renaming. The current GitHub aggregate and application state stay intact. Export is explicit, never overwrites a file; documents are opened offline using an isolated reader. The archive bookmark is local. Existing virtual collections are retained for compatibility.
 
-## Phase 2 (planned)
+## Phase 2 (1.3 first increment)
+Implemented: read-only recursive archive index, in-memory metadata and canonical content digests, asynchronous scan, refresh every 45 seconds while Explorer is visible, stable-ID rediscovery after moves, duplicate and not-found views. Incomplete scans are flagged; no absence claim when incomplete. No persisted incremental cache or automatic file synchronization yet.
+
+Remaining:
 Create a local per-document index (stable ID, relative path/bookmark, content digest, sync base digest). Scan a chosen root without following symlinks/packages; incremental metadata updates and indexed search rather than loading all files. Resolve Finder moves using stable IDs. Detect duplicate IDs, changes on both sides, missing documents and file conflicts. Never silently delete, relocate, upload or overwrite user data. Use atomic replacement and retain prior revision on explicit conflict resolution. One main reader for standalone and synced documents, preserving graph functionality, tabs and history.
 
 ## Phase 3 (planned)

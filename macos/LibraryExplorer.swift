@@ -81,7 +81,7 @@ private struct ExplorerBook: Identifiable {
     let lessons: Int
 }
 private enum ExplorerLocation: Equatable {
-    case library, folder(String), favorites, archive(URL)
+    case library, folder(String), favorites, archive(URL), indexed, duplicates, unplaced
 }
 private struct ExplorerItem: Identifiable {
     enum Kind {case folder, book, directory, document}
@@ -134,6 +134,11 @@ private final class ExplorerModel: ObservableObject {
     @Published var forward:[ExplorerLocation]=[]
     @Published var selectedID:String?
     @Published var placementBook:String?
+    @Published var archiveIndex=ArchiveIndex()
+    @Published var indexing=false
+    @Published var indexedOnce=false
+    private var scanGeneration=0
+    private var sharedDigests:[String:String]=[:]
     private var sourceBooks:[String:[String:Any]]=[:]
     private let supported:Set<String>=["pdf","epub","txt","md","rtf","rtfd","html","htm","docx","pptx","xlsx","png","jpg","jpeg","webp","gif","csv","ibook"]
     init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void) {
@@ -166,6 +171,7 @@ private final class ExplorerModel: ObservableObject {
             guard data.count<=12*1024*1024,let state=try JSONSerialization.jsonObject(with:data) as? [String:Any],
                   let lib=state["lib"] as? [String:Any],let source=lib["books"] as? [[String:Any]] else {throw ExplorerIssue("Saved library is unavailable")}
             sourceBooks=source.reduce(into:[:]){result,b in if let id=b["id"] as? String{result[id]=b}}
+            sharedDigests=sourceBooks.compactMapValues{try? ArchiveIndex.digest($0)}
             books=source.compactMap {b in
                 guard let id=b["id"] as? String,let title=b["title"] as? String,let chapters=b["chapters"] as? [[String:Any]] else{return nil}
                 return ExplorerBook(id:id,title:title,chapters:chapters.count,lessons:chapters.reduce(0){$0+($1["lessons"] as? [[String:Any]] ?? []).count})
@@ -186,6 +192,9 @@ private final class ExplorerModel: ObservableObject {
         case .library:return "Library"
         case .folder(let id):return folder(id)?.name ?? "Library"
         case .favorites:return "Favorites"
+        case .indexed:return "All iBook Files"
+        case .duplicates:return "Duplicate IDs"
+        case .unplaced:return "Not Found in Archive"
         case .archive(let url):return url.lastPathComponent
         }
     }
@@ -194,6 +203,7 @@ private final class ExplorerModel: ObservableObject {
         case .library:return "Library"
         case .folder(let id):return folderPath(id)
         case .favorites:return "Favorites"
+        case .indexed,.duplicates,.unplaced:return archiveRoot?.lastPathComponent ?? "Choose an archive"
         case .archive(let url):
             guard let base=archiveRoot else{return url.lastPathComponent}
             let suffix=url.pathComponents.dropFirst(base.pathComponents.count)
@@ -214,7 +224,7 @@ private final class ExplorerModel: ObservableObject {
         switch location {
         case .folder(let id):if let p=folder(id)?.parent{go(.folder(p))}else{go(.library)}
         case .archive(let url):if url != archiveRoot {go(.archive(url.deletingLastPathComponent()))}
-        case .favorites:go(.library)
+        case .favorites,.indexed,.duplicates,.unplaced:go(.library)
         case .library:break
         }
     }
@@ -225,6 +235,9 @@ private final class ExplorerModel: ObservableObject {
         let selected=url.resolvingSymlinksInPath().standardizedFileURL
         archiveRoot=selected
         if let bookmark=try? selected.bookmarkData(){UserDefaults.standard.set(bookmark,forKey:"explorerArchiveBookmark")}
+        scanGeneration += 1
+        indexing=false;indexedOnce=false;archiveIndex=ArchiveIndex()
+        scanArchive()
         // Remove stale navigation into the former archive.
         back.removeAll{if case .archive=$0{return true};return false}
         forward=[]
@@ -255,11 +268,46 @@ private final class ExplorerModel: ObservableObject {
             diskItems=result
         }catch{issue=ExplorerIssue("Cannot read this folder: "+error.localizedDescription)}
     }
+    func scanArchive(){
+        guard let base=archiveRoot,!indexing else{return}
+        indexing=true
+        scanGeneration += 1
+        let generation=scanGeneration
+        DispatchQueue.global(qos:.utility).async { [weak self] in
+            let result=ArchiveIndex.scan(root:base)
+            DispatchQueue.main.async {
+                guard let self=self,self.scanGeneration==generation,self.archiveRoot==base else{return}
+                self.archiveIndex=result
+                self.indexedOnce=true
+                self.indexing=false
+            }
+        }
+    }
+    var indexStatus:String {
+        if indexing{return "Scanning archive…"}
+        if !indexedOnce{return "Archive not indexed"}
+        return "\(archiveIndex.records.count) iBook files"+(archiveIndex.complete ? "" : " · scan incomplete")
+    }
+    private func indexedItem(_ record:ArchiveBookRecord,duplicates:Bool)->ExplorerItem {
+        let status:String
+        if duplicates {status="Duplicate ID"}
+        else if let digest=sharedDigests[record.id]{status=digest==record.digest ? "Matches shared library":"Different from shared library"}
+        else{status="Local only"}
+        return ExplorerItem(id:"indexed:"+record.relativePath,name:record.title,detail:record.relativePath+" · "+status,kind:.document,url:record.url,bytes:record.bytes)
+    }
     var items:[ExplorerItem] {
         let q=query.trimmingCharacters(in:.whitespacesAndNewlines)
         let searching = !q.isEmpty
         var result:[ExplorerItem]=[]
-        if isArchive {result=diskItems}
+        if location == .indexed || location == .duplicates {
+            let counts=archiveIndex.byID
+            result=archiveIndex.records.filter{location != .duplicates || (counts[$0.id]?.count ?? 0)>1}.map{indexedItem($0,duplicates:(counts[$0.id]?.count ?? 0)>1)}
+        } else if location == .unplaced {
+            if indexedOnce && archiveIndex.complete && !indexing {
+                let found=Set(archiveIndex.records.map{$0.id})
+                result=books.filter{!found.contains($0.id)}.map{b in ExplorerItem(id:"book:"+b.id,name:b.title,detail:"No matching file in selected archive",kind:.book,bookID:b.id)}
+            }
+        } else if isArchive {result=diskItems}
         else {
             let folders:[ExplorerFolder]
             if location == .favorites {folders=organization.folders.filter{organization.favorites.contains($0.id)}}
@@ -317,6 +365,7 @@ private final class ExplorerModel: ObservableObject {
             go(.archive(url.deletingLastPathComponent()))
             loadDisk(url.deletingLastPathComponent())
             NSWorkspace.shared.activateFileViewerSelecting([url])
+            scanGeneration += 1;indexing=false;scanArchive()
         }catch{issue=ExplorerIssue(error.localizedDescription)}
     }
     func reveal(_ item:ExplorerItem){if let url=item.url,permitted(url){NSWorkspace.shared.activateFileViewerSelecting([url])}}
@@ -357,7 +406,7 @@ private final class ExplorerModel: ObservableObject {
         if location == .folder(id){activate(.library)}
         back.removeAll{$0 == .folder(id)};forward.removeAll{$0 == .folder(id)}
     }
-    func refresh(){refreshBooks();if case .archive(let url)=location{loadDisk(url)}}
+    func refresh(){refreshBooks();if case .archive(let url)=location{loadDisk(url)};scanArchive()}
     func setGrid(_ value:Bool){grid=value;UserDefaults.standard.set(value,forKey:"explorerGrid")}
 }
 
@@ -406,7 +455,16 @@ private struct ExplorerView:View {
             sidebarRow(model.archiveRoot?.lastPathComponent ?? "Choose Archive…","externaldrive",model.isArchive){
                 if let url=model.archiveRoot{model.go(.archive(url))}else{model.chooseArchive()}
             }
-            if model.archiveRoot != nil {sidebarRow("Change Archive…","folder.badge.plus",false){model.chooseArchive()}}
+            if model.archiveRoot != nil {
+                sidebarRow("All iBook Files","books.vertical",model.location == .indexed){model.go(.indexed)}
+                sidebarRow("Duplicate IDs","doc.on.doc",model.location == .duplicates){model.go(.duplicates)}
+                sidebarRow("Not Found in Archive","tray",model.location == .unplaced){model.go(.unplaced)}
+                sidebarRow("Change Archive…","folder.badge.plus",false){model.chooseArchive()}
+                Text(model.indexStatus).font(.caption).foregroundColor(.secondary).padding(.horizontal,12)
+                if !model.archiveIndex.issues.isEmpty {
+                    Button("Scan details…"){model.issue=ExplorerIssue(model.archiveIndex.issues.joined(separator:"\n"))}.buttonStyle(.plain).font(.caption).padding(.horizontal,12)
+                }
+            }
             Spacer()
             Text("Local archive\nOriginal documents stay untouched.").font(.caption).foregroundColor(.secondary).padding(12)
         }.padding(12).frame(width:222).frame(maxHeight:.infinity).background(.thinMaterial)
@@ -493,6 +551,12 @@ private struct ExplorerView:View {
                 }.padding(.horizontal,24).padding(.vertical,20)
                 if model.items.isEmpty {
                     Spacer()
+                    if model.indexing && (model.location == .indexed || model.location == .duplicates || model.location == .unplaced) {
+                        ProgressView("Scanning archive").frame(maxWidth:.infinity)
+                    }
+                    if model.location == .unplaced && !model.archiveIndex.complete {
+                        Text("Incomplete scan — absence cannot be confirmed.").foregroundColor(.secondary).frame(maxWidth:.infinity)
+                    }
                     VStack(spacing:12){Image(systemName:model.query.isEmpty ? "folder":"magnifyingglass").font(.system(size:44,weight:.light)).foregroundColor(.secondary);Text(model.query.isEmpty ? "Nothing here yet":"No matching items").font(.headline);if model.inCollections && model.query.isEmpty{Button("New Folder"){model.create()}.disabled(!model.writable)}}
                         .frame(maxWidth:.infinity)
                     Spacer()
@@ -518,6 +582,7 @@ private struct ExplorerView:View {
 final class LibraryExplorer {
     private let model:ExplorerModel
     private let window:NSWindow
+    private var timer:Timer?
     init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void){
         model=ExplorerModel(root:root,openDocument:openDocument,openBook:openBook)
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:1040,height:680),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
@@ -528,6 +593,14 @@ final class LibraryExplorer {
         window.center()
         window.setFrameAutosaveName("iBookLibraryExplorer")
     }
-    func show(appearance:NSAppearance?){model.refresh();window.appearance=appearance;window.makeKeyAndOrderFront(nil)}
+    func show(appearance:NSAppearance?){
+        model.refresh();window.appearance=appearance;window.makeKeyAndOrderFront(nil)
+        if timer==nil {
+            timer=Timer.scheduledTimer(withTimeInterval:45,repeats:true){[weak self] _ in
+                guard let self=self,self.window.isVisible else{return}
+                self.model.refresh()
+            }
+        }
+    }
     func hide(){window.orderOut(nil)}
 }
