@@ -119,9 +119,69 @@ private struct ExplorerEdit: Identifiable {
 
 // A document has one live WebKit editor, whether hosted in the workspace or
 // presented in its own window. Moving the view never reloads the document.
+// Private navigation metadata only; never included in a portable document.
+private struct SavedWorkspace:Codable{
+    struct Tab:Codable{
+        let path:String
+        let identity:String
+        let bookmark:Data?
+    }
+    let version:Int
+    let tabs:[Tab]
+    let activePath:String?
+    let archivePath:String?
+    let folderPath:String?
+    let sort:String
+    let query:String
+}
+private final class WorkspaceCheckpoint{
+    let url:URL
+    private(set) var writable=true
+    init(root:URL){url=root.appendingPathComponent("workspace-v1.json")}
+    func load()throws->SavedWorkspace?{
+        guard FileManager.default.fileExists(atPath:url.path) else{return nil}
+        do{
+            let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max
+            guard size<=4*1024*1024 else{throw ExplorerIssue("Workspace checkpoint too large")}
+            let data=try Data(contentsOf:url)
+            guard data.count<=4*1024*1024 else{throw ExplorerIssue("Workspace checkpoint too large")}
+            let saved=try JSONDecoder().decode(SavedWorkspace.self,from:data)
+            guard saved.version==1,saved.tabs.count<=32,
+                  saved.tabs.allSatisfy({$0.path.hasPrefix("/") && $0.path.utf8.count<=8192 && $0.identity.range(of:"^[A-Za-z0-9_-]{1,80}$",options:.regularExpression) != nil && ($0.bookmark?.count ?? 0)<=65536}),
+                  saved.query.utf16.count<=2048,["Name","Kind","Size"].contains(saved.sort),
+                  (saved.folderPath?.utf8.count ?? 0)<=8192,(saved.archivePath?.utf8.count ?? 0)<=8192,
+                  Set(saved.tabs.map(\.path)).count==saved.tabs.count,
+                  saved.activePath==nil || saved.tabs.contains(where:{$0.path==saved.activePath}) else{throw ExplorerIssue("Invalid workspace checkpoint")}
+            return saved
+        }catch{writable=false;throw error}
+    }
+    func save(_ value:SavedWorkspace)throws{
+        guard writable else{return}
+        let data=try JSONEncoder().encode(value)
+        guard data.count<=4*1024*1024 else{throw ExplorerIssue("Workspace checkpoint too large")}
+        try data.write(to:url,options:.atomic)
+    }
+    static func resolve(_ entry:SavedWorkspace.Tab)throws->URL{
+        // A bookmark follows a Finder rename/move. Never substitute a
+        // different document merely because it occupies the old path.
+        var stale=false
+        let bookmarked=entry.bookmark.flatMap{try? URL(resolvingBookmarkData:$0,options:[.withoutUI,.withoutMounting],relativeTo:nil,bookmarkDataIsStale:&stale)}
+        let original=URL(fileURLWithPath:entry.path)
+        for candidate in [bookmarked,Optional(original)].compactMap({$0}){
+            let path=candidate.standardizedFileURL
+            guard path.pathExtension.lowercased()=="ibook",path.resolvingSymlinksInPath().standardizedFileURL==path,
+                  let document=try? ArchiveDocument(url:path),document.id==entry.identity else{continue}
+            return path
+        }
+        throw ExplorerIssue("Missing or replaced iBook: "+original.lastPathComponent)
+    }
+}
+
 final class ExplorerDocumentSession: Identifiable {
     let url:URL
     let title:String
+    let identity:String
+    let bookmark:Data?
     let controller:NSWindowController
     let web:WKWebView
     let command:(String)->Void
@@ -129,6 +189,8 @@ final class ExplorerDocumentSession: Identifiable {
     var id:URL{url}
     init(url:URL,title:String,controller:NSWindowController,web:WKWebView,command:@escaping(String)->Void,close:@escaping()->Void){
         self.url=url;self.title=title;self.controller=controller;self.web=web;self.command=command;closeAction=close
+        identity=(try? ArchiveDocument(url:url).id) ?? ""
+        let saved=try? url.bookmarkData();bookmark=(saved?.count ?? 0)<=65536 ? saved:nil
     }
     func prepareForEmbedding(){
         if let window=controller.window {
@@ -174,16 +236,17 @@ private final class ExplorerModel: ObservableObject {
     let showLibrary:()->Void
     @Published var sessions:[ExplorerDocumentSession]=[]
     var onSelectionChanged:(()->Void)?
-    @Published var activeDocument:URL? {didSet{onSelectionChanged?()}}
+    var onCheckpointChanged:(()->Void)?
+    @Published var activeDocument:URL? {didSet{onSelectionChanged?();onCheckpointChanged?()}}
     var activeSession:ExplorerDocumentSession?{sessions.first{$0.url==activeDocument}}
     @Published var organization=ExplorerOrganization()
     @Published var books:[ExplorerBook]=[]
-    @Published var location:ExplorerLocation = .library
+    @Published var location:ExplorerLocation = .library {didSet{onCheckpointChanged?()}}
     @Published var archiveRoot:URL?
     @Published var diskItems:[ExplorerItem]=[]
-    @Published var query=""
+    @Published var query="" {didSet{onCheckpointChanged?()}}
     @Published var grid=UserDefaults.standard.bool(forKey:"explorerGrid")
-    @Published var sort="Name"
+    @Published var sort="Name" {didSet{onCheckpointChanged?()}}
     @Published var issue:ExplorerIssue?
     @Published var edit:ExplorerEdit?
     @Published var writable=true
@@ -591,13 +654,14 @@ private final class ExplorerModel: ObservableObject {
     }
     func openSession(_ session:ExplorerDocumentSession){
         if let existing=sessions.first(where:{$0.url==session.url}){activeDocument=existing.url;return}
+        guard sessions.count<32 else{issue=ExplorerIssue("Close a tab before opening another (32 open iBooks maximum).");session.presentSeparate();return}
         session.prepareForEmbedding()
         sessions.append(session);activeDocument=session.url
     }
     func showFiles(){activeDocument=nil}
     func removeSession(_ url:URL){
         if activeDocument==url{activeDocument=nil}
-        sessions.removeAll{$0.url==url}
+        sessions.removeAll{$0.url==url};onCheckpointChanged?()
     }
     func separate(_ session:ExplorerDocumentSession){
         removeSession(session.url)
@@ -618,6 +682,22 @@ private final class ExplorerModel: ObservableObject {
             }
             self.removeSession(session.url);session.closeAction()
         }
+    }
+    func checkpoint()->SavedWorkspace{
+        let tabs=sessions.filter{!$0.identity.isEmpty}.map{SavedWorkspace.Tab(path:$0.url.path,identity:$0.identity,bookmark:$0.bookmark)}
+        let folder:String?
+        if case .archive(let url)=location{folder=url.path}else{folder=nil}
+        let active=activeDocument?.path
+        return SavedWorkspace(version:1,tabs:tabs,activePath:tabs.contains(where:{$0.path==active}) ? active:nil,
+                              archivePath:archiveRoot?.path,folderPath:folder,sort:sort,query:String(query.prefix(2048)))
+    }
+    func restoreLocation(_ saved:SavedWorkspace){
+        if let root=archiveRoot,root.path==saved.archivePath,let path=saved.folderPath{
+            let folder=URL(fileURLWithPath:path,isDirectory:true).standardizedFileURL
+            var directory:ObjCBool=false
+            if permitted(folder),FileManager.default.fileExists(atPath:folder.path,isDirectory:&directory),directory.boolValue{activate(.archive(folder))}
+        }
+        sort=saved.sort;query=saved.query
     }
     func showEnclosingFolder(_ session:ExplorerDocumentSession){
         let folder=session.url.deletingLastPathComponent()
@@ -881,6 +961,9 @@ final class LibraryExplorer {
     private let model:ExplorerModel
     let window:NSWindow
     private var timer:Timer?
+    private let checkpoint:WorkspaceCheckpoint
+    private var restoring=false
+    private var checkpointTimer:Timer?
     private let host=WorkspaceWebHost(frame:.zero)
     private let filesPane=NSView(frame:.zero)
     private let documentPane=NSView(frame:.zero)
@@ -888,6 +971,9 @@ final class LibraryExplorer {
     var isKey:Bool{window.isKeyWindow}
     init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void,showLibrary:@escaping()->Void={},restoreArchive:Bool=true){
         model=ExplorerModel(root:root,openDocument:openDocument,openBook:openBook,showLibrary:showLibrary,restoreArchive:restoreArchive)
+        checkpoint=WorkspaceCheckpoint(root:root)
+        // Validate existing metadata before any writes, even without restoration.
+        do{_=try checkpoint.load()}catch{model.issue=ExplorerIssue("Saved workspace could not be read. The original checkpoint is preserved.")}
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:1040,height:680),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.title="iBook Workspace"
         window.isReleasedWhenClosed=false
@@ -920,6 +1006,7 @@ final class LibraryExplorer {
         ])
         window.contentView=canvas
         model.onSelectionChanged={[weak self] in self?.updateHost()}
+        model.onCheckpointChanged={[weak self] in self?.scheduleCheckpoint()}
         updateHost()
         window.minSize=NSSize(width:700,height:480)
         window.center()
@@ -946,7 +1033,39 @@ final class LibraryExplorer {
             }
         }
     }
-    func open(_ session:ExplorerDocumentSession,appearance:NSAppearance?){model.openSession(session);show(appearance:appearance)}
+    private func scheduleCheckpoint(){
+        guard !restoring else{return}
+        checkpointTimer?.invalidate()
+        checkpointTimer=Timer.scheduledTimer(withTimeInterval:0.25,repeats:false){[weak self] _ in self?.flushCheckpoint()}
+    }
+    func flushCheckpoint(){
+        checkpointTimer?.invalidate();checkpointTimer=nil
+        guard !restoring else{return}
+        do{try checkpoint.save(model.checkpoint())}catch{model.issue=ExplorerIssue("Workspace could not be saved: "+error.localizedDescription)}
+    }
+    func restore(appearance:NSAppearance?,open:(URL)->Void)->Bool{
+        let saved:SavedWorkspace
+        do{guard let value=try checkpoint.load() else{return false};saved=value}
+        catch{model.issue=ExplorerIssue("Saved workspace is unreadable. The original file is preserved.");return false}
+        restoring=true
+        defer{restoring=false}
+        model.restoreLocation(saved)
+        var selected:URL?,seen=Set<URL>(),issues:[String]=[]
+        for entry in saved.tabs{
+            do{
+                let url=try WorkspaceCheckpoint.resolve(entry)
+                if seen.insert(url).inserted{open(url)}
+                if entry.path==saved.activePath{selected=url}
+            }catch{issues.append(error.localizedDescription)}
+        }
+        if let url=selected,model.sessions.contains(where:{$0.url==url}){model.activeDocument=url}else{model.showFiles()}
+        if !issues.isEmpty{model.issue=ExplorerIssue("Some saved tabs could not be reopened:\n"+issues.joined(separator:"\n")+"\nNo files were changed.")}
+        if !saved.tabs.isEmpty{show(appearance:appearance)}
+        return !saved.tabs.isEmpty
+    }
+    func open(_ session:ExplorerDocumentSession,appearance:NSAppearance?){
+        model.openSession(session);if !restoring{show(appearance:appearance)}
+    }
     func showFiles(){model.showFiles()}
     func remove(_ url:URL){model.removeSession(url)}
     func command(_ name:String)->Bool{
@@ -1006,5 +1125,19 @@ func integratedWorkspaceSelfTest(seed:URL)throws{
     print("PASS: editor transferred to separate window")
     workspace.open(first,appearance:NSAppearance(named:.darkAqua));try until("re-embed separate window"){first.web.window===workspace.window}
     guard try evaluate(first.web,"window.workspaceTestMarker") as? String=="retained" else{throw ExplorerIssue("Editor reloaded during window transfer")}
-    print("PASS: integrated native workspace, two document tabs, Files return, live WebKit retention and optional separate window")
+    workspace.flushCheckpoint()
+    let persisted=try WorkspaceCheckpoint(root:base).load()
+    guard let saved=persisted,saved.tabs.count==2,saved.activePath==first.url.path else{throw ExplorerIssue("Workspace tab checkpoint incorrect")}
+    let restored=LibraryExplorer(root:base,openDocument:{_ in},openBook:{_ in},restoreArchive:false)
+    workspace.hide()
+    var opened:[URL]=[]
+    _=restored.restore(appearance:NSAppearance(named:.darkAqua)){url in
+        opened.append(url)
+        if url==first.url{restored.open(first,appearance:NSAppearance(named:.darkAqua))}
+        if url==second.url{restored.open(second,appearance:NSAppearance(named:.darkAqua))}
+    }
+    // Restore tests use the same validated file-resolution path as launch.
+    guard opened==saved.tabs.map({URL(fileURLWithPath:$0.path)}),restored.activeURL==first.url else{throw ExplorerIssue("Workspace tab restore incorrect")}
+    restored.hide()
+    print("PASS: integrated native workspace, two document tabs, Files return, live WebKit retention, optional separate window and checkpoint restore")
 }

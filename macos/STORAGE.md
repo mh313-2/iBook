@@ -51,3 +51,6 @@ The Finder-style Explorer remains the native navigation shell, with a permanent 
 
 ## macOS 1.13.1 — native host repair
 The integrated workspace owns a persistent AppKit editor host. SwiftUI still renders the existing sidebar, tabs, path bar and filesystem grid/list. Native selection now synchronously mounts/unmounts the live WKWebView rather than relying on conditional SwiftUI representable teardown. The integration test retains every transition and now names each failed stage. No content format or Android changes.
+
+## macOS 1.14 — private workspace checkpoints
+The Mac workspace remembers up to 32 live document tabs, active selection, physical archive subfolder, sorting and search. Checkpoints are atomic private app data. On startup, bookmark resolution and stable document identity are verified before reopening a tab; missing/replaced files are reported without creating or replacing them. Recursive editors save their current node, expanded folders, bounded navigation history and sidebar preference separately from book content. Reopening resumes the selected node (a lesson opens at its cover, not automatically running HTML). Existing legacy metadata remains unchanged. Corrupt checkpoints are preserved read-only. Detached windows, virtual collection location and reader scroll/widget state are not restored by this release. Android unchanged.

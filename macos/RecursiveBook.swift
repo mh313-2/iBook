@@ -200,6 +200,46 @@ final class RecursiveImportBridge:NSObject,WKScriptMessageHandlerWithReply{
     }
 }
 
+// Recursive navigation metadata is independent of HTML and the portable file.
+final class RecursiveNavigationStore:NSObject,WKScriptMessageHandlerWithReply{
+    let url:URL
+    private var writable=true
+    init(root:URL,id:String)throws{
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        url=root.appendingPathComponent(id+".json");super.init()
+    }
+    static func clean(_ raw:[String:Any])throws->[String:Any]{
+        guard let current=raw["current"] as? String,validID(current),
+              let expanded=raw["expanded"] as? [String],expanded.count<=3000,expanded.allSatisfy(validID),
+              let history=raw["history"] as? [String],history.count<=128,history.allSatisfy(validID),
+              let sidebar=raw["sidebar"] as? Bool else{throw ExplorerIssue("Invalid recursive navigation metadata")}
+        return ["current":current,"expanded":expanded,"history":history,"sidebar":sidebar]
+    }
+    static func validID(_ value:String)->Bool{value.range(of:"^[A-Za-z0-9_-]{1,80}$",options:.regularExpression) != nil}
+    func load()->[String:Any]{
+        guard FileManager.default.fileExists(atPath:url.path) else{return [:]}
+        do{
+            let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max
+            guard size<=512*1024 else{throw ExplorerIssue("Navigation checkpoint too large")}
+            let raw=try Data(contentsOf:url)
+            guard raw.count<=512*1024,let object=try JSONSerialization.jsonObject(with:raw) as? [String:Any] else{throw ExplorerIssue("Invalid navigation checkpoint")}
+            return try Self.clean(object)
+        }catch{writable=false;return ["error":"Saved navigation is unreadable; original metadata preserved."]}
+    }
+    func save(_ value:[String:Any])throws{
+        guard writable else{throw ExplorerIssue("Navigation checkpoint is read-only")}
+        let bytes=try JSONSerialization.data(withJSONObject:Self.clean(value),options:[.sortedKeys])
+        guard bytes.count<=512*1024 else{throw ExplorerIssue("Navigation checkpoint too large")}
+        try bytes.write(to:url,options:.atomic)
+    }
+    func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,replyHandler:@escaping(Any?,String?)->Void){
+        guard message.name=="recursiveNavigation",message.frameInfo.isMainFrame,message.frameInfo.request.url?.absoluteString=="about:blank",
+              let raw=message.body as? String,raw.utf8.count<=512*1024,
+              let value=(try? JSONSerialization.jsonObject(with:Data(raw.utf8))) as? [String:Any] else{replyHandler(["ok":false,"error":"Invalid navigation request"],nil);return}
+        do{try save(value);replyHandler(["ok":true],nil)}catch{replyHandler(["ok":false,"error":error.localizedDescription],nil)}
+    }
+}
+
 final class RecursiveDocumentWindow:NSWindowController,WKNavigationDelegate,WKUIDelegate,NSWindowDelegate{
     let web:WKWebView
     let writer:RecursiveWriter
@@ -209,7 +249,9 @@ final class RecursiveDocumentWindow:NSWindowController,WKNavigationDelegate,WKUI
         let support=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("iBook")
         writer=try RecursiveWriter(url:url,document:document,backupRoot:testBackupRoot ?? support.appendingPathComponent("document-edit-backups"))
         importer=RecursiveImportBridge(testURL:testImportURL)
+        let navigation=try RecursiveNavigationStore(root:testBackupRoot?.deletingLastPathComponent().appendingPathComponent("navigation") ?? support.appendingPathComponent("recursive-navigation"),id:document.id)
         let config=WKWebViewConfiguration();config.websiteDataStore = .nonPersistent();config.preferences.javaScriptCanOpenWindowsAutomatically=false
+        config.userContentController.addScriptMessageHandler(navigation,contentWorld:.page,name:"recursiveNavigation")
         config.userContentController.addScriptMessageHandler(importer,contentWorld:.page,name:"recursiveImport")
         config.userContentController.addScriptMessageHandler(writer,contentWorld:.page,name:"recursiveSave")
         config.userContentController.addScriptMessageHandler(writer,contentWorld:.page,name:"recursiveRevision")
@@ -222,7 +264,7 @@ final class RecursiveDocumentWindow:NSWindowController,WKNavigationDelegate,WKUI
         let dark=appearance?.bestMatch(from:[.darkAqua,.aqua]) != .aqua
         web.underPageBackgroundColor=dark ? .black:.white
         guard let resource=Bundle.main.url(forResource:"recursive",withExtension:"html") else{throw ExplorerIssue("Recursive interface missing")}
-        let boot=try JSONSerialization.data(withJSONObject:["root":document.root,"revision":writer.revision,"dark":dark,"filename":url.lastPathComponent])
+        let boot=try JSONSerialization.data(withJSONObject:["root":document.root,"revision":writer.revision,"dark":dark,"filename":url.lastPathComponent,"navigation":navigation.load()])
         let template=try String(contentsOf:resource,encoding:.utf8)
         web.loadHTMLString(template.replacingOccurrences(of:"__RECURSIVE_PAYLOAD__",with:boot.base64EncodedString()),baseURL:nil)
     }
@@ -363,5 +405,26 @@ func recursiveUISelfTest()throws{
         node=child
     }
     guard let leaf=(node["children"] as? [[String:Any]])?.first,leaf["kind"] as? String=="document",leaf["title"] as? String=="Final lesson",leaf["html"] as? String==originalHTML,try Data(contentsOf:fixture)==Data(originalHTML.utf8) else{throw ExplorerIssue("UI save lost HTML leaf")}
-    print("PASS: packaged WebKit recursive startup, four successive nested folder creation controls, single creation toolbar, native HTML import path, form-based cover and exact HTML saved to disk")
+    let navigation=try RecursiveNavigationStore(root:base.appendingPathComponent("navigation"),id:saved.id)
+    let deadline=Date().addingTimeInterval(5)
+    var remembered:[String:Any]=[:]
+    while Date()<deadline{
+        remembered=navigation.load()
+        if remembered["current"] as? String==leaf["id"] as? String{break}
+        RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+    }
+    guard remembered["current"] as? String==leaf["id"] as? String else{throw ExplorerIssue("Recursive navigation checkpoint missing")}
+    let reopened=try RecursiveDocumentWindow(document:saved,url:url,appearance:NSAppearance(named:.darkAqua),testBackupRoot:base.appendingPathComponent("backups"))
+    reopened.showWindow(nil);defer{reopened.close()}
+    var restored=false
+    let restoreDeadline=Date().addingTimeInterval(15)
+    while Date()<restoreDeadline{
+        var done=false
+        reopened.web.evaluateJavaScript("document.querySelector('#content h1')?.textContent === 'Final lesson'"){value,_ in restored=value as? Bool==true;done=true}
+        let until=Date().addingTimeInterval(2)
+        while !done&&Date()<until{RunLoop.current.run(until:Date().addingTimeInterval(0.02))}
+        if restored{break}
+    }
+    guard restored else{throw ExplorerIssue("Recursive navigation did not restore")}
+    print("PASS: packaged WebKit recursive startup, four nested folders, native HTML import, form cover, exact HTML save and restored internal lesson")
 }

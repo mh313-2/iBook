@@ -555,6 +555,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             web.loadFileURL(index, allowingReadAccessTo: index.deletingLastPathComponent())
             NSApp.activate(ignoringOtherApps: true)
             launchReady = true
+            if FileManager.default.fileExists(atPath:bridge.root.appendingPathComponent("workspace-v1.json").path){
+                ensureExplorer()
+                _=explorer?.restore(appearance:window.appearance,open:{[weak self] url in self?.openDocument(url)})
+            }
             let queued = pendingDocuments
             pendingDocuments.removeAll()
             for url in queued { openDocument(url) }
@@ -572,6 +576,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     func applicationDidBecomeActive(_ notification: Notification) {
         web?.evaluateJavaScript("window.folioForeground && window.folioForeground(); window.folioLibraryForeground && window.folioLibraryForeground()", completionHandler: nil)
     }
+    func applicationWillTerminate(_ notification:Notification){explorer?.flushCheckpoint()}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag, let reader = window { presentReaderWindow(reader) }
