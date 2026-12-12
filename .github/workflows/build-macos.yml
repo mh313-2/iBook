@@ -1,0 +1,44 @@
+name: Build iBook macOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'macos/**'
+      - '.github/workflows/build-macos.yml'
+      - 'iBook-Android-v0.6.1.zip'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify universal app
+        run: bash macos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iBook-macOS
+          path: |
+            dist/iBook-macOS-universal.zip
+            dist/iBook-macOS-universal.zip.sha256
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: iBook-macOS
+      - name: Publish macOS testing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c <(sed 's|dist/||' iBook-macOS-universal.zip.sha256)
+          gh release create "macos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" iBook-macOS-universal.zip iBook-macOS-universal.zip.sha256 --target "$GITHUB_SHA" --title "iBook macOS 0.6.1 test build" --notes "Universal app (Apple Silicon and Intel), macOS 12+. Ad-hoc signed, not notarized. Same public GitHub library as Android. Native runtime testing pending." --prerelease
