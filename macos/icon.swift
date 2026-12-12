@@ -4,7 +4,7 @@ import AppKit
 guard CommandLine.arguments.count == 2 else { exit(1) }
 let size = 1024
 guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
-    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, colorSpaceName: .deviceRGB,
+    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
     bytesPerRow: 0, bitsPerPixel: 0),
     let context = NSGraphicsContext(bitmapImageRep: bitmap) else { exit(1) }
 NSGraphicsContext.saveGraphicsState()
@@ -39,7 +39,6 @@ cg.setLineWidth(13);cg.setStrokeColor(mint)
 for p in nodes.dropFirst() {cg.move(to:nodes[0]);cg.addLine(to:p);cg.strokePath()}
 cg.setFillColor(mint)
 for (i,p) in nodes.enumerated() {let r:CGFloat=i==0 ? 28:19;cg.fillEllipse(in:CGRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2))}
-context.flushGraphics()
 NSGraphicsContext.restoreGraphicsState()
 guard let png = bitmap.representation(using:.png,properties:[:]) else {exit(1)}
 try png.write(to:URL(fileURLWithPath:CommandLine.arguments[1]))
