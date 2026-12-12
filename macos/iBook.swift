@@ -151,6 +151,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     let root: URL
     let index: URL
     weak var web: WKWebView?
+    var onBrowse: (() -> Void)?
     var enabled: Bool
     var snapshot: [String: Any]?
     var checked: Int?
@@ -293,6 +294,9 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 let data = try Data(contentsOf: file("previous.json"))
                 guard data.count <= maxState else { throw problem("Backup is too large") }
                 finish(.success(String(decoding: data, as: UTF8.self)))
+            case "browser":
+                onBrowse?()
+                finish(.success(true))
             case "status": finish(.success(status()))
             case "snapshot":
                 guard enabled, let snapshot = snapshot else { throw problem("No downloaded GitHub copy yet") }
@@ -340,6 +344,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     var web: WKWebView!
     var bridge: Bridge!
     var lastWebRecovery: Date?
+    var explorer: LibraryExplorer?
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
             guard let index = Bundle.main.url(forResource: "index", withExtension: "html") else {
@@ -351,6 +356,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             config.preferences.javaScriptCanOpenWindowsAutomatically = false
             config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "folio")
             let adapter = """
+            window.folioOpenBrowser = () => window.webkit.messageHandlers.folio.postMessage(JSON.stringify({id:"library-browser",method:"browser",args:{}}));
             window.FolioBridge = {
               onmessage: null,
               postMessage(raw) {
@@ -367,6 +373,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             web.navigationDelegate = self
             web.uiDelegate = self
             bridge.web = web
+            bridge.onBrowse = { [weak self] in self?.showExplorer() }
             window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1050, height: 800),
                               styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
             window.title = "iBook"
@@ -479,6 +486,20 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             } catch { NSAlert(error: error).beginSheetModal(for: self.window, completionHandler: nil) }
         }
     }
+    @objc func showExplorer() {
+        if explorer == nil {
+            explorer = LibraryExplorer(root: bridge.root) { [weak self] id in
+                guard let self = self else { return }
+                // Encode the ID as data, not executable JavaScript source.
+                guard let encoded = try? JSONSerialization.data(withJSONObject: [id]),
+                      let literal = String(data: encoded, encoding: .utf8) else {return}
+                self.explorer?.hide()
+                self.window.makeKeyAndOrderFront(nil)
+                self.web.evaluateJavaScript("window.folioOpenBook && window.folioOpenBook(\(literal)[0])", completionHandler: nil)
+            }
+        }
+        explorer?.show(appearance: window.appearance)
+    }
     @objc func showLocalData() {
         NSWorkspace.shared.open(bridge.root)
     }
@@ -508,6 +529,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         appItem.submenu = appMenu
         let fileItem = NSMenuItem(); bar.addItem(fileItem)
         let fileMenu = NSMenu(title: "File")
+        let browser = fileMenu.addItem(withTitle: "Library Explorer", action: #selector(showExplorer), keyEquivalent: "l")
+        browser.keyEquivalentModifierMask = [.command,.shift]
+        browser.target = self
+        fileMenu.addItem(.separator())
         let export = fileMenu.addItem(withTitle: "Export Recovery Backup…", action: #selector(exportRecovery), keyEquivalent: "")
         export.target = self
         let restore = fileMenu.addItem(withTitle: "Restore Recovery Backup…", action: #selector(importRecovery), keyEquivalent: "")
@@ -554,6 +579,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
     do {
         try selfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
+        try explorerSelfTest()
         exit(0)
     } catch {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))

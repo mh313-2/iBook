@@ -17,6 +17,13 @@ Version 0.9 adds File → Export Recovery Backup (last saved state JSON), File �
 
 Use Command-1 through Command-4 for Library, Search, Continue and AI Studio, Command-K for quick switcher, Command-comma for Settings, Command-backslash for sidebar, and Control-Command-F for full screen. Native build self-tests use a temporary directory, not the user's real library.
 
+## Library Explorer (macOS 1.1)
+Open from the desktop sidebar or File → Library Explorer (Command-Shift-L). Create nested folders, rename or move collections, move books by their existing IDs, pin folders to Favorites, and switch between list and icon views. Double-click a book to open its existing iBook view. Search collections and book titles across the library; local archive search filters the current folder. Right-click for item actions. Empty collections can be removed after confirmation. Original book content is never deleted by Explorer.
+
+Choose Archive to browse an existing local folder. This is read-only: packages, hidden files, symbolic links and unsupported file types are excluded; supported documents open in their normal macOS application. No physical file moves, file uploads, full-text PDF indexing or embedded PDF/EPUB reader yet.
+
+Organization is stored separately in `~/Library/Application Support/iBook/collections.json`. It does not change `library.json` or synchronize to GitHub/Android. Keep a private copy of this file for backup; 1.0 recovery export does not contain it. The archive choice is session-local. Use Refresh after GitHub synchronization to update the Explorer's book list. The automated collection tests cover atomic persistence, cycles, duplicate sibling names and dangling references.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.

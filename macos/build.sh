@@ -23,6 +23,11 @@ window.folioMacCommand = name => {
  if (name === 'search') { if (!$('reader').hidden) newWorkspaceTab({view:'search'}); else setTab('search'); }
  if (name === 'sync') syncPoll(true);
 };
+window.folioOpenBook = id => {
+ if (!$('tabOverview').hidden) hideTabs();
+ if (!$('reader').hidden) newWorkspaceTab({view:'library',bookId:id,chapterId:null});
+ else go(id);
+};
 """)
 s = s.replace("Reading history and tabs stay on this phone.", "Reading history and tabs stay on this Mac.")
 s = s.replace("Checks on launch, every minute while active, and periodically in the background.", "Checks on launch, on returning to the app, and every minute while active. No synchronization while iBook is closed.")
@@ -75,8 +80,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>iBook</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>iBook.icns</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>1.1.0</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -84,9 +89,10 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 plutil -lint "$app/Info.plist"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
+cp macos/iBook.swift "$tmp/main.swift"
 for arch in arm64 x86_64; do
   xcrun swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
-    -framework Cocoa -framework WebKit -framework CryptoKit macos/iBook.swift -o "$tmp/ibook-$arch"
+    -framework Cocoa -framework WebKit -framework CryptoKit -framework SwiftUI "$tmp/main.swift" macos/LibraryExplorer.swift -o "$tmp/ibook-$arch"
 done
 lipo -create "$tmp/ibook-arm64" "$tmp/ibook-x86_64" -output "$app/MacOS/iBook"
 lipo "$app/MacOS/iBook" -verify_arch arm64 x86_64
