@@ -94,8 +94,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ibook</string></array></dict>
 </dict></array>
-<key>CFBundleShortVersionString</key><string>1.4.0</string>
-<key>CFBundleVersion</key><string>10</string>
+<key>CFBundleShortVersionString</key><string>1.5.0</string>
+<key>CFBundleVersion</key><string>11</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -106,7 +106,7 @@ sdk=$(xcrun --sdk macosx --show-sdk-path)
 cp macos/iBook.swift "$tmp/main.swift"
 for arch in arm64 x86_64; do
   xcrun swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
-    -framework Cocoa -framework WebKit -framework CryptoKit -framework SwiftUI "$tmp/main.swift" macos/LibraryExplorer.swift macos/IBookDocument.swift macos/ArchiveIndex.swift macos/RemoteCatalog.swift -o "$tmp/ibook-$arch"
+    -framework Cocoa -framework WebKit -framework CryptoKit -framework SwiftUI "$tmp/main.swift" macos/LibraryExplorer.swift macos/IBookDocument.swift macos/ArchiveIndex.swift macos/RemoteCatalog.swift macos/ManagedArchive.swift -o "$tmp/ibook-$arch"
 done
 lipo -create "$tmp/ibook-arm64" "$tmp/ibook-x86_64" -output "$app/MacOS/iBook"
 lipo "$app/MacOS/iBook" -verify_arch arm64 x86_64

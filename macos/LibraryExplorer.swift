@@ -139,6 +139,9 @@ private final class ExplorerModel: ObservableObject {
     @Published var indexedOnce=false
     private var scanGeneration=0
     private var sharedDigests:[String:String]=[:]
+    @Published var managedBindings:[String:String]=[:]
+    @Published var remoteDigests:[String:String]=[:]
+    private var remoteBooks:[String:[String:Any]]=[:]
     private var sourceBooks:[String:[String:Any]]=[:]
     private let supported:Set<String>=["pdf","epub","txt","md","rtf","rtfd","html","htm","docx","pptx","xlsx","png","jpg","jpeg","webp","gif","csv","ibook"]
     init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void) {
@@ -166,6 +169,7 @@ private final class ExplorerModel: ObservableObject {
         }
     }
     func refreshBooks() {
+        refreshManaged()
         do {
             let data=try Data(contentsOf:root.appendingPathComponent("state.json"))
             guard data.count<=12*1024*1024,let state=try JSONSerialization.jsonObject(with:data) as? [String:Any],
@@ -177,6 +181,40 @@ private final class ExplorerModel: ObservableObject {
                 return ExplorerBook(id:id,title:title,chapters:chapters.count,lessons:chapters.reduce(0){$0+($1["lessons"] as? [[String:Any]] ?? []).count})
             }
         } catch {issue=ExplorerIssue("Could not read the last saved iBook library: "+error.localizedDescription)}
+    }
+    func refreshManaged(){
+        let manager=ManagedArchive(dataRoot:root)
+        remoteBooks=manager.cachedRemote()
+        remoteDigests=remoteBooks.compactMapValues{try? ArchiveIndex.digest($0)}
+        if let archive=archiveRoot {
+            do{managedBindings=try manager.bindings(root:archive)}
+            catch{managedBindings=[:];issue=ExplorerIssue(error.localizedDescription)}
+        }else{managedBindings=[:]}
+    }
+    func record(for item:ExplorerItem)->ArchiveBookRecord? {
+        guard let url=item.url else{return nil}
+        return archiveIndex.records.first{$0.url.standardizedFileURL==url.resolvingSymlinksInPath().standardizedFileURL}
+    }
+    func link(_ item:ExplorerItem) {
+        guard let archive=archiveRoot,let record=record(for:item),indexedOnce,!indexing,archiveIndex.complete else{
+            issue=ExplorerIssue("Wait for a complete archive scan, then try again.");return
+        }
+        refreshManaged()
+        guard let remote=remoteBooks[record.id] else{issue=ExplorerIssue("No verified GitHub copy yet. Synchronize iBook first.");return}
+        let alert=NSAlert()
+        alert.messageText="Link this file to GitHub updates?"
+        alert.informativeText="Future verified updates will replace this book in its existing Finder location only if it has not changed locally. A backup is kept before each update. No local content is uploaded. You can unlink at any time."
+        alert.addButton(withTitle:"Link File");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        do{
+            try ManagedArchive(dataRoot:root).enroll(root:archive,record:record,index:archiveIndex,remote:remote)
+            refreshManaged()
+        }catch{issue=ExplorerIssue(error.localizedDescription)}
+    }
+    func unlink(_ item:ExplorerItem) {
+        guard let archive=archiveRoot,let record=record(for:item) else{return}
+        do{try ManagedArchive(dataRoot:root).unenroll(root:archive,id:record.id);refreshManaged()}
+        catch{issue=ExplorerIssue(error.localizedDescription)}
     }
     func folder(_ id:String)->ExplorerFolder? {organization.folders.first{$0.id==id}}
     var currentParent:String? {if case .folder(let id)=location{return id};return nil}
@@ -234,6 +272,7 @@ private final class ExplorerModel: ObservableObject {
         guard panel.runModal() == .OK,let url=panel.url else{return}
         let selected=url.resolvingSymlinksInPath().standardizedFileURL
         archiveRoot=selected
+        refreshManaged()
         if let bookmark=try? selected.bookmarkData(){UserDefaults.standard.set(bookmark,forKey:"explorerArchiveBookmark")}
         scanGeneration += 1
         indexing=false;indexedOnce=false;archiveIndex=ArchiveIndex()
@@ -281,6 +320,7 @@ private final class ExplorerModel: ObservableObject {
                 self.archiveIndex=result
                 self.indexedOnce=true
                 self.indexing=false
+                self.refreshManaged()
             }
         }
     }
@@ -292,6 +332,12 @@ private final class ExplorerModel: ObservableObject {
     private func indexedItem(_ record:ArchiveBookRecord,duplicates:Bool)->ExplorerItem {
         let status:String
         if duplicates {status="Duplicate ID"}
+        else if let baseline=managedBindings[record.id] {
+            if let remote=remoteDigests[record.id],remote==record.digest{status="Linked · current"}
+            else if baseline != record.digest{status="Linked · local changes protected"}
+            else if remoteDigests[record.id]==nil{status="Linked · GitHub copy unavailable"}
+            else{status="Linked · update pending"}
+        }
         else if let digest=sharedDigests[record.id]{status=digest==record.digest ? "Matches shared library":"Different from shared library"}
         else{status="Local only"}
         return ExplorerItem(id:"indexed:"+record.relativePath,name:record.title,detail:record.relativePath+" · "+status,kind:.document,url:record.url,bytes:record.bytes)
@@ -501,7 +547,13 @@ private struct ExplorerView:View {
             Button("Save iBook in Archive…"){model.beginPlacement(id)}
             Button("Move to Collection…"){model.move(item)}.disabled(!model.writable)
         }
-        if item.url != nil{Button("Show in Finder"){model.reveal(item)}}
+        if item.url != nil {
+            Button("Show in Finder"){model.reveal(item)}
+            if let record=model.record(for:item) {
+                if model.managedBindings[record.id] != nil {Button("Unlink from GitHub updates"){model.unlink(item)}}
+                else {Button("Link to GitHub updates…"){model.link(item)}.disabled(model.indexing || !model.archiveIndex.complete)}
+            }
+        }
     }
     private func tile(_ item:ExplorerItem)->some View {
         VStack(spacing:9){

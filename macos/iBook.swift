@@ -168,6 +168,8 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     var generation = 0
     var lastDownloaded: Int?
     var lastReused: Int?
+    var managedBusy = false
+    var lastManaged: ManagedSyncReport?
     let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
@@ -234,6 +236,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         if let error = lastError { result["error"] = error }
         if let count=lastDownloaded {result["downloadedBooks"]=count}
         if let count=lastReused {result["cachedBooks"]=count}
+        if let report=lastManaged {
+            result["managedUpdated"]=report.updated
+            result["managedBlocked"]=report.blocked
+        }
         return result
     }
     func refresh(_ finish: @escaping (Result<Any, Error>) -> Void) {
@@ -266,11 +272,30 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                     self.lastReused=fetched.reused
                     self.checked=Int(Date().timeIntervalSince1970*1000)
                     self.lastError=nil
+                    self.scheduleManagedUpdate(library:fetched.library,generation:started)
                     finish(.success(true))
                 }catch{
                     self.lastError="Offline or sync failed: "+error.localizedDescription
                     finish(.failure(error))
                 }
+            }
+        }
+    }
+    private func scheduleManagedUpdate(library:[String:Any],generation started:Int) {
+        guard !managedBusy,let archive=ManagedArchive.selectedRoot() else{return}
+        let manager=ManagedArchive(dataRoot:root)
+        guard let bindings=try? manager.bindings(root:archive),!bindings.isEmpty,
+              let remote=try? ManagedArchive.remoteBooks(library) else{return}
+        managedBusy=true
+        DispatchQueue.global(qos:.utility).async { [weak self] in
+            let index=ArchiveIndex.scan(root:archive)
+            DispatchQueue.main.async {
+                guard let self=self else{return}
+                self.managedBusy=false
+                guard self.enabled,self.generation==started,ManagedArchive.selectedRoot()==archive,
+                      self.snapshot?["digest"] as? String == (try? ArchiveIndex.digest(library)) else{return}
+                do{self.lastManaged=try manager.apply(root:archive,index:index,remote:remote)}
+                catch{self.lastManaged=ManagedSyncReport(updated:0,unchanged:0,blocked:bindings.count,messages:[error.localizedDescription])}
             }
         }
     }
@@ -679,6 +704,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
         try documentSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try archiveIndexSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try catalogSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
+        try managedArchiveSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         exit(0)
     } catch {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
