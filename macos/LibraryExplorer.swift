@@ -205,7 +205,7 @@ private final class ExplorerModel: ObservableObject {
     func chooseArchive(){
         let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.allowsMultipleSelection=false
         panel.message="Choose your existing book folder. iBook browses it read-only and never uploads its contents."
-        guard panel.runModal()==.OK,let url=panel.url else{return}
+        guard panel.runModal() == .OK,let url=panel.url else{return}
         let selected=url.resolvingSymlinksInPath().standardizedFileURL
         archiveRoot=selected
         // Remove stale navigation into the former archive.
@@ -311,7 +311,7 @@ private final class ExplorerModel: ObservableObject {
         guard !organization.folders.contains(where:{$0.parent==id}),!organization.bookFolders.values.contains(id) else {issue=ExplorerIssue("Move the contents out of this folder first");return}
         let alert=NSAlert();alert.messageText="Remove empty collection?";alert.informativeText="No books or original files will be deleted."
         alert.addButton(withTitle:"Remove");alert.addButton(withTitle:"Cancel")
-        guard alert.runModal()==.alertFirstButtonReturn else{return}
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
         var next=organization;next.folders.removeAll{$0.id==id};next.favorites.remove(id);save(next)
         if location == .folder(id){activate(.library)}
         back.removeAll{$0 == .folder(id)};forward.removeAll{$0 == .folder(id)}
