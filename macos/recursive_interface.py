@@ -76,7 +76,15 @@ html,body{height:100%;margin:0}body{overflow:hidden}
 #reader[hidden],#sidebar[hidden]{display:none!important}#reader{position:fixed;inset:0;background:var(--bg);z-index:30}
 .recursive-readerbar{height:52px;display:flex;align-items:center;gap:15px;padding:0 18px;border-bottom:1px solid var(--line)}
 #lessonFrame{width:100%;height:calc(100% - 52px);border:0}
-.cover-editor{min-height:200px}#dialog{max-height:85vh;overflow:auto}
+.cover-form{display:grid;gap:12px;padding-top:16px;border-top:1px solid var(--line);margin-top:16px}
+.cover-form h3{margin:0}.cover-mode-fields[hidden]{display:none!important}.cover-mode-fields{display:grid;gap:8px}
+.cover-form textarea{min-height:74px}.cover-live-preview .semantic-cover{min-height:110px}
+.import-source{border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:12px;margin:12px 0}
+.import-source .row{justify-content:space-between;align-items:center;flex-wrap:wrap}
+.import-filename{font-size:13px;overflow-wrap:anywhere;min-width:0;flex:1}
+.source-details summary{cursor:pointer;color:var(--muted);font-size:12px}.source-details textarea{min-height:180px}
+.recursive-empty{padding:42px 12px}.recursive-empty p{margin:12px 0 0}
+#dialog{max-height:85vh;overflow:auto}
 @media(max-width:680px){.recursive-main{grid-template-columns:155px minmax(0,1fr)}.recursive-content{padding:18px 14px 50px}.recursive-top input{max-width:110px}}
 """
 body="""<header class="recursive-top"><button id="toggleSidebar" aria-label="Toggle sidebar">☰</button><button id="back" aria-label="Back">‹</button><button id="home">iBook</button><input id="search" type="search" placeholder="Search document"></header><div class="recursive-main" id="main"><aside class="recursive-sidebar" id="sidebar"><div class="cover-kicker">DOCUMENT</div><nav id="tree"></nav></aside><main id="content" class="recursive-content"></main></div><div id="status" role="status"></div><section id="reader" hidden><div class="recursive-readerbar"><button id="closeReader">‹</button><strong id="readerTitle"></strong></div><iframe id="lessonFrame" sandbox="allow-scripts" title="Interactive lesson"></iframe></section><dialog id="dialog"></dialog>"""

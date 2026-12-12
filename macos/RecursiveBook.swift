@@ -170,14 +170,46 @@ final class RecursiveWriter:NSObject,WKScriptMessageHandlerWithReply{
         }catch{replyHandler(["ok":false,"error":error.localizedDescription],nil)}
     }
 }
+// Only a user-selected HTML file can be read. No JS-supplied path or URL.
+final class RecursiveImportBridge:NSObject,WKScriptMessageHandlerWithReply{
+    weak var window:NSWindow?
+    let testURL:URL?
+    init(testURL:URL?=nil){self.testURL=testURL;super.init()}
+    static func readHTML(_ url:URL)throws->[String:Any]{
+        guard ["html","htm"].contains(url.pathExtension.lowercased()) else{throw ExplorerIssue("Choose an HTML file")}
+        let v=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isAliasFileKey,.fileSizeKey])
+        guard v.isRegularFile==true,v.isSymbolicLink != true,v.isAliasFile != true,(v.fileSize ?? Int.max)<=512*1024 else{throw ExplorerIssue("Choose a regular HTML file up to 512 KiB")}
+        let bytes=try Data(contentsOf:url)
+        guard bytes.count<=512*1024,let html=String(data:bytes,encoding:.utf8),!html.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{throw ExplorerIssue("HTML must be nonempty UTF-8 and up to 512 KiB")}
+        return ["ok":true,"name":url.lastPathComponent,"html":html]
+    }
+    func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,replyHandler:@escaping(Any?,String?)->Void){
+        guard message.name=="recursiveImport",message.frameInfo.isMainFrame,message.frameInfo.request.url?.absoluteString=="about:blank",
+              message.body as? String=="{}" else{replyHandler(["ok":false,"error":"Invalid HTML import request"],nil);return}
+        func finish(_ url:URL?){
+            guard let url=url else{replyHandler(["ok":true,"cancelled":true],nil);return}
+            do{replyHandler(try Self.readHTML(url),nil)}catch{replyHandler(["ok":false,"error":error.localizedDescription],nil)}
+        }
+        if let fixture=testURL{finish(fixture);return}
+        guard let window=window else{replyHandler(["ok":false,"error":"Document window unavailable"],nil);return}
+        let panel=NSOpenPanel()
+        panel.allowedContentTypes=[.html];panel.canChooseDirectories=false;panel.canChooseFiles=true;panel.allowsMultipleSelection=false
+        panel.message="Choose a self-contained HTML lesson to embed in this iBook.";panel.prompt="Import"
+        panel.beginSheetModal(for:window){result in finish(result == .OK ? panel.url:nil)}
+    }
+}
+
 final class RecursiveDocumentWindow:NSWindowController,WKNavigationDelegate,WKUIDelegate,NSWindowDelegate{
     let web:WKWebView
     let writer:RecursiveWriter
+    let importer:RecursiveImportBridge
     var onClose:(()->Void)?
-    init(document:RecursiveBook,url:URL,appearance:NSAppearance?,testBackupRoot:URL?=nil)throws{
+    init(document:RecursiveBook,url:URL,appearance:NSAppearance?,testBackupRoot:URL?=nil,testImportURL:URL?=nil)throws{
         let support=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("iBook")
         writer=try RecursiveWriter(url:url,document:document,backupRoot:testBackupRoot ?? support.appendingPathComponent("document-edit-backups"))
+        importer=RecursiveImportBridge(testURL:testImportURL)
         let config=WKWebViewConfiguration();config.websiteDataStore = .nonPersistent();config.preferences.javaScriptCanOpenWindowsAutomatically=false
+        config.userContentController.addScriptMessageHandler(importer,contentWorld:.page,name:"recursiveImport")
         config.userContentController.addScriptMessageHandler(writer,contentWorld:.page,name:"recursiveSave")
         config.userContentController.addScriptMessageHandler(writer,contentWorld:.page,name:"recursiveRevision")
         web=WKWebView(frame:.zero,configuration:config)
@@ -185,7 +217,7 @@ final class RecursiveDocumentWindow:NSWindowController,WKNavigationDelegate,WKUI
         window.isReleasedWhenClosed=false;window.title=document.title;window.representedURL=url;window.appearance=appearance
         window.minSize=NSSize(width:460,height:460);window.contentView=web;window.center()
         super.init(window:window)
-        window.delegate=self;web.navigationDelegate=self;web.uiDelegate=self
+        window.delegate=self;web.navigationDelegate=self;web.uiDelegate=self;importer.window=window
         let dark=appearance?.bestMatch(from:[.darkAqua,.aqua]) != .aqua
         web.underPageBackgroundColor=dark ? .black:.white
         guard let resource=Bundle.main.url(forResource:"recursive",withExtension:"html") else{throw ExplorerIssue("Recursive interface missing")}
@@ -287,7 +319,10 @@ func recursiveUISelfTest()throws{
     defer{try? fm.removeItem(at:base)}
     let document=try RecursiveBook.create(title:"Recursive UI Test")
     let url=try ArchiveDocument.recursive(document).createIn(folder:base,archive:base)
-    let controller=try RecursiveDocumentWindow(document:document,url:url,appearance:NSAppearance(named:.darkAqua),testBackupRoot:base.appendingPathComponent("backups"))
+    let fixture=base.appendingPathComponent("Final lesson.html")
+    let originalHTML="<p>One useful result.</p>"
+    try Data(originalHTML.utf8).write(to:fixture)
+    let controller=try RecursiveDocumentWindow(document:document,url:url,appearance:NSAppearance(named:.darkAqua),testBackupRoot:base.appendingPathComponent("backups"),testImportURL:fixture)
     controller.showWindow(nil)
     defer{controller.close()}
     func evaluate(_ script:String)throws->Any?{
@@ -307,6 +342,7 @@ func recursiveUISelfTest()throws{
         throw ExplorerIssue("Recursive UI condition failed: "+script)
     }
     try wait("window.recursiveUIReady === true")
+    try wait("Array.from(document.querySelectorAll('#content button')).filter(b=>b.textContent==='+ Folder').length===1 && Array.from(document.querySelectorAll('#content button')).filter(b=>b.textContent==='Import HTML…').length===1 && !document.querySelector('#content .graph-svg')")
     for level in 1...4 {
         let title="Nested folder \(level)"
         let opened=try evaluate("Array.from(document.querySelectorAll('#content button')).find(b=>b.textContent==='+ Folder')?.click(); document.getElementById('dialog').open")
@@ -315,7 +351,9 @@ func recursiveUISelfTest()throws{
         _=try evaluate(script)
         try wait("document.querySelector('#content h1')?.textContent === '\(title)' && !document.getElementById('dialog').open")
     }
-    _=try evaluate("Array.from(document.querySelectorAll('#content button')).find(b=>b.textContent==='+ HTML').click(); document.querySelector('#dialog input').value='Final lesson'; const areas=document.querySelectorAll('#dialog textarea'); areas[0].value='<p>One useful result.</p>'; areas[1].value=JSON.stringify({kind:'summary-cover',mode:'key-points',summary:'A useful result.',keyPoints:['One useful result.']}); Array.from(document.querySelectorAll('#dialog button')).find(b=>b.textContent==='Create').click(); true")
+    _=try evaluate("Array.from(document.querySelectorAll('#content button')).find(b=>b.textContent==='Import HTML…').click(); true")
+    try wait("document.getElementById('dialog').open && document.querySelector('#dialog .import-filename')?.textContent==='Final lesson.html'")
+    _=try evaluate("document.getElementById('coverSummary').value='A useful result.'; document.getElementById('coverKeyPoints').value='One useful result.'; Array.from(document.querySelectorAll('#dialog button')).find(b=>b.textContent==='Import').click(); true")
     try wait("document.querySelector('#content h1')?.textContent === 'Final lesson' && !document.getElementById('dialog').open")
     let saved=try RecursiveBook(data:Data(contentsOf:url))
     var node=saved.root
@@ -323,6 +361,6 @@ func recursiveUISelfTest()throws{
         guard let child=(node["children"] as? [[String:Any]])?.first,child["title"] as? String=="Nested folder \(level)" else{throw ExplorerIssue("UI save lost nesting at level \(level)")}
         node=child
     }
-    guard let leaf=(node["children"] as? [[String:Any]])?.first,leaf["kind"] as? String=="document",leaf["title"] as? String=="Final lesson" else{throw ExplorerIssue("UI save lost HTML leaf")}
-    print("PASS: packaged WebKit recursive startup, four successive nested folder creation controls and final HTML lesson saved to disk")
+    guard let leaf=(node["children"] as? [[String:Any]])?.first,leaf["kind"] as? String=="document",leaf["title"] as? String=="Final lesson",leaf["html"] as? String==originalHTML,try Data(contentsOf:fixture)==Data(originalHTML.utf8) else{throw ExplorerIssue("UI save lost HTML leaf")}
+    print("PASS: packaged WebKit recursive startup, four successive nested folder creation controls, single creation toolbar, native HTML import path, form-based cover and exact HTML saved to disk")
 }

@@ -31,22 +31,90 @@ async function commit(next,expected=revision){
   finally{saving=false}
 }
 function selectCover(d,initial){
-  const label=el('p','muted','Summary cover — capture the central result, not just the title.');
-  d.append(label);
-  const value=field(d,'Cover data (JSON)',JSON.stringify(initial||{kind:'summary-cover',mode:'key-points',summary:'',keyPoints:['']},null,2),true);
-  value.classList.add('cover-editor');
-  return ()=>{let p;try{p=JSON.parse(value.value)}catch(e){throw Error('Invalid cover JSON')}if(!validCover(p))throw Error('Write a meaningful summary and a valid equation, plot, table, diagram or key-point cover');if(new TextEncoder().encode(JSON.stringify(p)).length>16384)throw Error('Cover too large');return p};
+  const p=initial||{},section=el('section','cover-form');
+  section.append(el('h3','','Lesson essentials'),el('p','muted','Capture the main purpose or result of the entire lesson.'));
+  const summary=field(section,'Summary',p.summary||'',true);summary.id='coverSummary';summary.previousSibling.htmlFor=summary.id;summary.maxLength=1200;
+  const mode=el('select');mode.id='coverMode';
+  for(const [key,label] of [['key-points','Key points'],['equation','Equation'],['plot','Plot'],['table','Table'],['diagram','Process / diagram'],['mixed','Mixed']]){
+    const option=el('option','',label);option.value=key;mode.append(option);
+  }
+  mode.value=['key-points','equation','plot','table','diagram','mixed'].includes(p.mode)?p.mode:'key-points';
+  const selector=el('div','field'),label=el('label','','Cover style');label.htmlFor=mode.id;selector.append(label,mode);section.append(selector);
+  const fields={};
+  function group(key){const box=el('div','cover-mode-fields');fields[key]=box;section.append(box);return box}
+  const points=field(group('key-points'),'Key points (one per line)',(p.keyPoints||[]).join('\n'),true);points.id='coverKeyPoints';points.previousSibling.htmlFor=points.id;
+  const equation=field(group('equation'),'Key equation',p.keyEquation||'');
+  const plot=group('plot'),x=field(plot,'Horizontal axis',p.plot?.xLabel||''),y=field(plot,'Vertical axis',p.plot?.yLabel||''),pairs=field(plot,'Coordinates (x, y; one pair per line)',(p.plot?.points||[]).map(v=>v.join(', ')).join('\n'),true);
+  const table=group('table'),columns=field(table,'Column headings (separate with |)',(p.table?.columns||[]).join(' | ')),rows=field(table,'Table rows (one row per line; separate cells with |)',(p.table?.rows||[]).map(v=>v.join(' | ')).join('\n'),true);
+  const steps=field(group('diagram'),'Steps (one per line)',(p.steps||[]).join('\n'),true);
+  const lines=v=>v.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  function collect(){
+    const out={...p,kind:'summary-cover',mode:mode.value,summary:summary.value.trim()};
+    for(const key of ['keyPoints','keyEquation','plot','table','steps'])delete out[key];
+    const active=key=>mode.value===key||mode.value==='mixed';
+    if(active('key-points')&&points.value.trim())out.keyPoints=lines(points.value);
+    if(active('equation')&&equation.value.trim())out.keyEquation=equation.value.trim();
+    if(active('plot')&&(x.value.trim()||y.value.trim()||pairs.value.trim())){
+      const coordinates=lines(pairs.value).map(line=>line.split(',').map(s=>s.trim()));
+      if(coordinates.some(row=>row.length!==2||row.some(v=>!v||!Number.isFinite(Number(v)))))throw Error('Use two finite numbers per coordinate, separated by a comma');
+      out.plot={xLabel:x.value.trim(),yLabel:y.value.trim(),points:coordinates.map(row=>row.map(Number))};
+      if(!validCover({...out,mode:'plot'}))throw Error('Complete the plot labels and valid coordinates');
+    }
+    if(active('table')&&(columns.value.trim()||rows.value.trim()))out.table={columns:columns.value.split('|').map(v=>v.trim()),rows:lines(rows.value).map(v=>v.split('|').map(s=>s.trim()))};
+    if(active('diagram')&&steps.value.trim())out.steps=lines(steps.value);
+    if(!validCover(out))throw Error('Complete the summary and the selected cover style');
+    for(const [key,kind] of [['keyPoints','key-points'],['keyEquation','equation'],['plot','plot'],['table','table'],['steps','diagram']])if(out[key]!==undefined&&!validCover({...out,mode:kind}))throw Error('Invalid '+kind+' cover details');
+    if(new TextEncoder().encode(JSON.stringify(out)).length>16384)throw Error('Cover too large');
+    return out;
+  }
+  const preview=el('div','cover-live-preview');
+  function update(){
+    for(const [key,box] of Object.entries(fields))box.hidden=mode.value!=='mixed'&&mode.value!==key;
+    try{preview.replaceChildren(summaryCover({preview:collect()}))}
+    catch(e){preview.replaceChildren(el('p','muted','Preview appears when the cover is complete.'))}
+  }
+  section.append(preview);section.addEventListener('input',update);mode.addEventListener('change',update);d.append(section);update();return collect;
 }
-function createNode(parentId,kind){
+let choosingHTML=false;
+async function chooseHTML(){
+  if(choosingHTML||saving)return null;
+  choosingHTML=true;
+  try{
+    const reply=await window.webkit.messageHandlers.recursiveImport.postMessage('{}');
+    if(!reply?.ok)throw Error(reply?.error||'Could not import HTML');
+    if(reply.cancelled)return null;
+    if(typeof reply.html!=='string'||typeof reply.name!=='string')throw Error('Invalid HTML import response');
+    return reply;
+  }finally{choosingHTML=false}
+}
+function lessonSource(d,initial,onName){
+  let source=initial;
+  const box=el('div','import-source'),details=el('details','source-details'),code=field(details,'HTML source',source?.html||'',true);
+  details.prepend(el('summary','','Advanced: edit HTML source'));
+  const filename=el('span','import-filename',source?.name||'No file selected');
+  const pick=btn('Choose HTML file…',attempt(async()=>{
+    const chosen=await chooseHTML();if(!chosen)return;
+    source=chosen;filename.textContent=chosen.name;code.value=chosen.html;onName?.(chosen.name);
+  }),'secondary');
+  box.append(el('div','cover-kicker','HTML FILE'),add(el('div','row'),filename,pick),details);d.append(box);
+  return ()=>{if(!code.value.trim())throw Error('Choose a nonempty HTML file');return code.value};
+}
+async function createNode(parentId,kind){
   const base=revision;
-  modal(kind==='container'?'New folder':'New HTML lesson',d=>{
-    const title=field(d,'Title'),html=kind==='document'?field(d,'Self-contained HTML','',true):null;
-    let cover=null;
-    if(html){const file=el('input');file.type='file';file.accept='.html,text/html';file.onchange=async()=>{try{const f=file.files[0];if(!f)return;if(f.size>512*1024)throw Error('HTML exceeds 512 KiB');html.value=await f.text();if(!title.value)title.value=f.name.replace(/\.html?$/i,'')}catch(e){notice(e.message)}};d.append(file);cover=selectCover(d)}
+  let imported=null;
+  if(kind==='document'){
+    try{imported=await chooseHTML();if(!imported)return}
+    catch(e){notice(e.message);return}
+    if(revision!==base||locate(parentId)?.node.kind!=='container'){notice('Folder changed; import again');return}
+  }
+  modal(kind==='container'?'New folder':'Import HTML lesson',d=>{
+    const title=field(d,'Title',imported?imported.name.replace(/\.html?$/i,''):'');
+    const source=imported?lessonSource(d,imported,name=>{if(!title.value)title.value=name.replace(/\.html?$/i,'')}):null;
+    const cover=source?selectCover(d):null;
     editError(d);
-    actions(d,btn('Cancel',()=>d.close()),btn('Create',attempt(async()=>{
+    actions(d,btn('Cancel',()=>d.close()),btn(kind==='document'?'Import':'Create',attempt(async()=>{
       const next=clone(root),parent=locate(parentId,next)?.node;if(parent?.kind!=='container')throw Error('Folder unavailable');
-      const n={id:uid(),title:titleOK(title.value),kind};if(kind==='container'){n.children=[];n.view={kind:'graph'}}else{if(!html.value.trim())throw Error('Add the HTML lesson');n.html=html.value;n.preview=cover()}
+      const n={id:uid(),title:titleOK(title.value),kind};if(kind==='container'){n.children=[];n.view={kind:'graph'}}else{n.html=source();n.preview=cover()}
       parent.children.push(n);await commit(next,base);d.close();expanded.add(parentId);show(n.id);
     }),'primary'))
   });
@@ -54,11 +122,11 @@ function createNode(parentId,kind){
 function editNode(id){
   const item=locate(id),node=item?.node;if(!node)return;const base=revision;
   modal(node.kind==='document'?'Edit lesson':'Edit folder',d=>{
-    const title=field(d,'Title',node.title),html=node.kind==='document'?field(d,'HTML source',node.html,true):null;
-    const cover=html?selectCover(d,node.preview):null;
+    const title=field(d,'Title',node.title),source=node.kind==='document'?lessonSource(d,{name:'Current embedded HTML',html:node.html}):null;
+    const cover=source?selectCover(d,node.preview):null;
     let graph=null;if(node.kind==='container'){graph=el('input');graph.type='checkbox';graph.checked=node.view?.kind!=='cards';const l=el('label','row');l.append(graph,el('span','','Graph preview'));d.append(l)}
     editError(d);
-    actions(d,btn('Cancel',()=>d.close()),btn('Save',attempt(async()=>{const next=clone(root),n=locate(id,next)?.node;if(!n)throw Error('Node no longer exists');n.title=titleOK(title.value);if(html){n.html=html.value;n.preview=cover()}else n.view={...(n.view||{}),kind:graph.checked?'graph':'cards'};await commit(next,base);d.close();render()}),'primary'))
+    actions(d,btn('Cancel',()=>d.close()),btn('Save',attempt(async()=>{const next=clone(root),n=locate(id,next)?.node;if(!n)throw Error('Node no longer exists');n.title=titleOK(title.value);if(source){n.html=source();n.preview=cover()}else n.view={...(n.view||{}),kind:graph.checked?'graph':'cards'};await commit(next,base);d.close();render()}),'primary'))
   });
 }
 function moveNode(id){
@@ -87,7 +155,7 @@ function openLesson(n){
 }
 function addNodeMenu(id){
   modal('Add to '+locate(id).node.title,d=>{
-    const menu=el('div','menu');menu.append(btn('New folder…',()=>createNode(id,'container')),btn('New HTML lesson…',()=>createNode(id,'document')));d.append(menu);actions(d,btn('Cancel',()=>d.close()));
+    const menu=el('div','menu');menu.append(btn('New folder…',()=>createNode(id,'container')),btn('Import HTML file…',()=>{$('dialog').close();createNode(id,'document')}));d.append(menu);actions(d,btn('Cancel',()=>d.close()));
   });
 }
 function renderTree(){
@@ -99,7 +167,7 @@ function renderTree(){
       toggle.setAttribute('aria-label',(expanded.has(n.id)?'Collapse ':'Expand ')+n.title);toggle.setAttribute('aria-expanded',String(expanded.has(n.id)));row.append(toggle);
     }else row.append(el('span','tree-toggle','·'));
     const label=btn(n.title,()=>show(n.id),'tree-label'+(n.id===current?' active':''));label.title=locate(n.id).path.map(v=>v.title).join(' / ');row.append(label);
-    if(n.kind==='container'){const addButton=btn('+',()=>addNodeMenu(n.id),'tree-add');addButton.setAttribute('aria-label','Add to '+n.title);row.append(addButton)}
+    if(n.kind==='container'&&n.id!==current){const addButton=btn('+',()=>addNodeMenu(n.id),'tree-add');addButton.setAttribute('aria-label','Add to '+n.title);row.append(addButton)}
     tree.append(row);
     if(n.kind==='container'&&expanded.has(n.id))for(const child of n.children)append(child,depth+1);
   }append(root,0);
@@ -111,21 +179,21 @@ function render(){
   const content=$('content');content.replaceChildren();
   const crumb=el('nav','crumb');for(const [i,p] of item.path.entries()){if(i)crumb.append(el('span','','/'));crumb.append(btn(p.title,()=>show(p.id),i===item.path.length-1?'current':''))}content.append(crumb);
   const header=el('div','recursive-heading'),titles=el('div');titles.append(el('h1','',n.title),el('p','muted',boot.filename+' / '+item.path.slice(1).map(v=>v.title).join(' / ')));header.append(titles,btn('⋯',()=>options(n.id),'secondary'));
-  if(n.kind==='container')header.append(btn('+ Folder',()=>createNode(n.id,'container'),'secondary'),btn('+ HTML',()=>createNode(n.id,'document'),'primary'));
+  if(n.kind==='container')header.append(btn('+ Folder',()=>createNode(n.id,'container'),'secondary'),btn('Import HTML…',()=>createNode(n.id,'document'),'primary'));
   content.append(header);
   if(query){
     const cards=el('div','cards');for(const e of recursiveEntries(root).filter(e=>e.title.toLowerCase().includes(query.toLowerCase())))cards.append(card(e.node));if(!cards.children.length)cards.append(el('p','muted','No matching nodes.'));content.append(cards);return;
   }
   if(n.kind==='document'){content.append(summaryCover(n),btn('Open lesson',()=>openLesson(n),'primary'));return}
-  if(n.view?.kind!=='cards'&&(n.children.length||n.view?.kind==='graph'))content.append(recursiveGraph(n,e=>show(e.id)));
-  const cards=el('div','cards');for(const child of n.children)cards.append(card(child));if(!n.children.length){const empty=el('div','recursive-empty');empty.append(el('p','muted','Add a folder or a final HTML document.'),add(el('div','row'),btn('+ Folder',()=>createNode(n.id,'container'),'secondary'),btn('+ HTML',()=>createNode(n.id,'document'),'primary')));cards.append(empty)}content.append(cards)
+  if(n.view?.kind!=='cards'&&n.children.length)content.append(recursiveGraph(n,e=>show(e.id)));
+  const cards=el('div','cards');for(const child of n.children)cards.append(card(child));if(!n.children.length){const empty=el('div','recursive-empty');empty.append(el('div','cover-kicker','EMPTY FOLDER'),el('p','muted','Create a folder or import an HTML lesson using the controls above.'));cards.append(empty)}content.append(cards)
 }
 function card(node){
   const group=el('article','book-graph semantic-card');group.append(recursivePreview(node,e=>show(e.id)));
   const row=el('article','tile'),open=btn('',()=>show(node.id),'open');open.append(el('h3','',node.title),el('small','',node.kind==='container'?node.children.length+' items':'HTML lesson'));row.append(open,btn('⋯',()=>options(node.id),'more'));group.append(row);return group;
 }
 async function checkRevision(){
-  if(saving||checking||reading||$('dialog').open||document.hidden||document.activeElement?.matches('input,textarea,select'))return;checking=true;
+  if(saving||checking||choosingHTML||reading||$('dialog').open||document.hidden||document.activeElement?.matches('input,textarea,select'))return;checking=true;
   try{const result=await window.webkit.messageHandlers.recursiveRevision.postMessage(JSON.stringify({revision}));if(!result?.ok)throw Error(result?.error||'File unavailable');if(result.changed&&!reading&&!$('dialog').open&&!document.activeElement?.matches('input,textarea,select')){root=result.root;revision=result.revision;if(!locate(current))current=root.id;render();notice('Updated from disk')}}
   catch(e){notice(e.message)}finally{checking=false}
 }
