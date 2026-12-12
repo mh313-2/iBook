@@ -140,33 +140,31 @@ final class ExplorerDocumentSession: Identifiable {
         guard let window=controller.window else{return}
         web.removeFromSuperview()
         web.translatesAutoresizingMaskIntoConstraints=true
+        web.frame=window.contentView?.bounds ?? NSRect(origin:.zero,size:window.frame.size)
         web.autoresizingMask=[.width,.height]
         window.contentView=web
         if window.isMiniaturized{window.deminiaturize(nil)}
         controller.showWindow(nil);window.makeKeyAndOrderFront(nil)
     }
 }
+// Keep a single native host for the lifetime of the workspace. SwiftUI
+// renders chrome and file views but never owns or dismantles the editor.
 private final class WorkspaceWebHost:NSView{
     private weak var hosted:WKWebView?
     func mount(_ web:WKWebView){
         if hosted===web && web.superview===self{return}
         unmount()
         web.removeFromSuperview()
-        web.translatesAutoresizingMaskIntoConstraints=false
+        web.translatesAutoresizingMaskIntoConstraints=true
+        web.frame=bounds
+        web.autoresizingMask=[.width,.height]
         addSubview(web)
-        NSLayoutConstraint.activate([web.topAnchor.constraint(equalTo:topAnchor),web.bottomAnchor.constraint(equalTo:bottomAnchor),web.leadingAnchor.constraint(equalTo:leadingAnchor),web.trailingAnchor.constraint(equalTo:trailingAnchor)])
         hosted=web
     }
     func unmount(){
         if let web=hosted,web.superview===self{web.removeFromSuperview()}
         hosted=nil
     }
-}
-private struct WorkspaceDocumentView:NSViewRepresentable{
-    let session:ExplorerDocumentSession
-    func makeNSView(context:Context)->WorkspaceWebHost{let host=WorkspaceWebHost();host.mount(session.web);return host}
-    func updateNSView(_ host:WorkspaceWebHost,context:Context){host.mount(session.web)}
-    static func dismantleNSView(_ host:WorkspaceWebHost,coordinator:()){host.unmount()}
 }
 
 private final class ExplorerModel: ObservableObject {
@@ -175,7 +173,8 @@ private final class ExplorerModel: ObservableObject {
     let openDocument: (URL)->Void
     let showLibrary:()->Void
     @Published var sessions:[ExplorerDocumentSession]=[]
-    @Published var activeDocument:URL?
+    var onSelectionChanged:(()->Void)?
+    @Published var activeDocument:URL? {didSet{onSelectionChanged?()}}
     var activeSession:ExplorerDocumentSession?{sessions.first{$0.url==activeDocument}}
     @Published var organization=ExplorerOrganization()
     @Published var books:[ExplorerBook]=[]
@@ -660,7 +659,7 @@ private struct ExplorerView:View {
                 .foregroundColor(active ? mint:Color.primary)
         }.buttonStyle(.plain)
     }
-    private var sidebar:some View {
+    fileprivate var sidebar:some View {
         VStack(alignment:.leading,spacing:5){
             Text("iBook").font(.system(size:23,weight:.semibold)).padding(.horizontal,12).padding(.bottom,18)
             Text("LIBRARY").font(.caption2).fontWeight(.semibold).foregroundColor(.secondary).padding(.horizontal,12)
@@ -756,7 +755,7 @@ private struct ExplorerView:View {
             .contextMenu{context(item)}
             .accessibilityLabel(item.name).accessibilityAddTraits(.isButton).accessibilityAction{model.open(item)}
     }
-    private var workspaceTabs:some View{
+    fileprivate var workspaceTabs:some View{
         HStack(spacing:8){
             Button{model.showFiles()}label:{
                 HStack(spacing:7){Image(systemName:"folder");Text("Files")}
@@ -784,7 +783,7 @@ private struct ExplorerView:View {
             }
         }.padding(.horizontal,12).padding(.vertical,8).background(Color(nsColor:.windowBackgroundColor))
     }
-    private func documentLocation(_ session:ExplorerDocumentSession)->some View{
+    fileprivate func documentLocation(_ session:ExplorerDocumentSession)->some View{
         HStack(spacing:8){
             Button{model.showFiles()}label:{Image(systemName:"chevron.left")}.buttonStyle(.borderless).help("Return to files")
             Image(systemName:"book.closed").foregroundColor(mint)
@@ -798,17 +797,7 @@ private struct ExplorerView:View {
         }.padding(.horizontal,16).padding(.vertical,9)
     }
     var body:some View {
-        HStack(spacing:0){
-            ScrollView{sidebar}.frame(width:222)
-            Divider()
             VStack(alignment:.leading,spacing:0){
-                workspaceTabs
-                Divider()
-                if let session=model.activeSession{
-                    documentLocation(session)
-                    Divider()
-                    WorkspaceDocumentView(session:session).id(session.url).frame(maxWidth:.infinity,maxHeight:.infinity)
-                }else{
                 toolbar
                 Divider()
                 if let id=model.placementBook {
@@ -864,17 +853,37 @@ private struct ExplorerView:View {
                     if let item=selected{Text(item.name).font(.caption).lineLimit(1);Button("Open"){model.open(item)}.keyboardShortcut(.defaultAction)}
                     if model.isArchive{Text("Original files protected").font(.caption).foregroundColor(.secondary)}
                 }.padding(14)
-                }
             }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(nsColor:.windowBackgroundColor))
-        }.frame(minWidth:700,minHeight:480)
-         .sheet(item:$model.edit){edit in ExplorerEditView(model:model,form:edit)}
-         .alert(item:$model.issue){issue in Alert(title:Text("Explorer"),message:Text(issue.message),dismissButton:.default(Text("OK")))}
+    }
+}
+private struct WorkspaceSidebar:View{
+    @ObservedObject var model:ExplorerModel
+    var body:some View{
+        ScrollView{ExplorerView(model:model).sidebar}
+            .frame(width:222)
+            .sheet(item:$model.edit){edit in ExplorerEditView(model:model,form:edit)}
+            .alert(item:$model.issue){issue in Alert(title:Text("Explorer"),message:Text(issue.message),dismissButton:.default(Text("OK")))}
+    }
+}
+private struct WorkspaceTabs:View{
+    @ObservedObject var model:ExplorerModel
+    var body:some View{ExplorerView(model:model).workspaceTabs}
+}
+private struct WorkspaceLocation:View{
+    @ObservedObject var model:ExplorerModel
+    var body:some View{
+        Group{if let session=model.activeSession{ExplorerView(model:model).documentLocation(session)}else{Color.clear}}
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(Color(nsColor:.windowBackgroundColor))
     }
 }
 final class LibraryExplorer {
     private let model:ExplorerModel
     let window:NSWindow
     private var timer:Timer?
+    private let host=WorkspaceWebHost(frame:.zero)
+    private let filesPane=NSView(frame:.zero)
+    private let documentPane=NSView(frame:.zero)
     var activeURL:URL?{model.activeDocument}
     var isKey:Bool{window.isKeyWindow}
     init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void,showLibrary:@escaping()->Void={},restoreArchive:Bool=true){
@@ -882,10 +891,51 @@ final class LibraryExplorer {
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:1040,height:680),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.title="iBook Workspace"
         window.isReleasedWhenClosed=false
-        window.contentViewController=NSHostingController(rootView:ExplorerView(model:model))
+        // Native containment is independent of SwiftUI update timing. Both
+        // physical and document panes stay installed; only the selected view
+        // is visible. The WKWebView is mounted synchronously on selection.
+        let canvas=NSView(frame:NSRect(x:0,y:0,width:1040,height:680))
+        let sidebar=NSHostingView(rootView:WorkspaceSidebar(model:model))
+        let tabs=NSHostingView(rootView:WorkspaceTabs(model:model))
+        let files=NSHostingView(rootView:ExplorerView(model:model))
+        let location=NSHostingView(rootView:WorkspaceLocation(model:model))
+        let separator=NSBox();separator.boxType = .separator
+        let tabLine=NSBox();tabLine.boxType = .separator
+        let pathLine=NSBox();pathLine.boxType = .separator
+        func install(_ child:NSView,in parent:NSView){child.translatesAutoresizingMaskIntoConstraints=false;parent.addSubview(child)}
+        for view in [sidebar,separator,tabs,tabLine,filesPane,documentPane] as [NSView]{install(view,in:canvas)}
+        install(files,in:filesPane)
+        for view in [location,pathLine,host] as [NSView]{install(view,in:documentPane)}
+        NSLayoutConstraint.activate([
+            sidebar.leadingAnchor.constraint(equalTo:canvas.leadingAnchor),sidebar.topAnchor.constraint(equalTo:canvas.topAnchor),sidebar.bottomAnchor.constraint(equalTo:canvas.bottomAnchor),sidebar.widthAnchor.constraint(equalToConstant:222),
+            separator.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor),separator.widthAnchor.constraint(equalToConstant:1),separator.topAnchor.constraint(equalTo:canvas.topAnchor),separator.bottomAnchor.constraint(equalTo:canvas.bottomAnchor),
+            tabs.leadingAnchor.constraint(equalTo:separator.trailingAnchor),tabs.trailingAnchor.constraint(equalTo:canvas.trailingAnchor),tabs.topAnchor.constraint(equalTo:canvas.topAnchor),tabs.heightAnchor.constraint(equalToConstant:43),
+            tabLine.leadingAnchor.constraint(equalTo:tabs.leadingAnchor),tabLine.trailingAnchor.constraint(equalTo:tabs.trailingAnchor),tabLine.topAnchor.constraint(equalTo:tabs.bottomAnchor),tabLine.heightAnchor.constraint(equalToConstant:1),
+            filesPane.leadingAnchor.constraint(equalTo:tabs.leadingAnchor),filesPane.trailingAnchor.constraint(equalTo:canvas.trailingAnchor),filesPane.topAnchor.constraint(equalTo:tabLine.bottomAnchor),filesPane.bottomAnchor.constraint(equalTo:canvas.bottomAnchor),
+            documentPane.leadingAnchor.constraint(equalTo:filesPane.leadingAnchor),documentPane.trailingAnchor.constraint(equalTo:filesPane.trailingAnchor),documentPane.topAnchor.constraint(equalTo:filesPane.topAnchor),documentPane.bottomAnchor.constraint(equalTo:filesPane.bottomAnchor),
+            files.leadingAnchor.constraint(equalTo:filesPane.leadingAnchor),files.trailingAnchor.constraint(equalTo:filesPane.trailingAnchor),files.topAnchor.constraint(equalTo:filesPane.topAnchor),files.bottomAnchor.constraint(equalTo:filesPane.bottomAnchor),
+            location.leadingAnchor.constraint(equalTo:documentPane.leadingAnchor),location.trailingAnchor.constraint(equalTo:documentPane.trailingAnchor),location.topAnchor.constraint(equalTo:documentPane.topAnchor),location.heightAnchor.constraint(equalToConstant:36),
+            pathLine.leadingAnchor.constraint(equalTo:documentPane.leadingAnchor),pathLine.trailingAnchor.constraint(equalTo:documentPane.trailingAnchor),pathLine.topAnchor.constraint(equalTo:location.bottomAnchor),pathLine.heightAnchor.constraint(equalToConstant:1),
+            host.leadingAnchor.constraint(equalTo:documentPane.leadingAnchor),host.trailingAnchor.constraint(equalTo:documentPane.trailingAnchor),host.topAnchor.constraint(equalTo:pathLine.bottomAnchor),host.bottomAnchor.constraint(equalTo:documentPane.bottomAnchor)
+        ])
+        window.contentView=canvas
+        model.onSelectionChanged={[weak self] in self?.updateHost()}
+        updateHost()
         window.minSize=NSSize(width:700,height:480)
         window.center()
         window.setFrameAutosaveName("iBookLibraryExplorer")
+    }
+    private func updateHost(){
+        if let session=model.activeSession{
+            filesPane.isHidden=true
+            documentPane.isHidden=false
+            host.mount(session.web)
+        }else{
+            host.unmount()
+            documentPane.isHidden=true
+            filesPane.isHidden=false
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
     }
     func show(appearance:NSAppearance?){
         model.refresh();window.appearance=appearance;window.makeKeyAndOrderFront(nil)
@@ -926,31 +976,35 @@ func integratedWorkspaceSelfTest(seed:URL)throws{
         let session=ExplorerDocumentSession(url:url,title:title,controller:controller,web:controller.web,command:controller.command,close:{controller.close()})
         return (controller,session)
     }
-    func until(_ condition:()->Bool)throws{
+    func until(_ stage:String,_ condition:()->Bool)throws{
         let deadline=Date().addingTimeInterval(12)
         while Date()<deadline{if condition(){return};RunLoop.current.run(until:Date().addingTimeInterval(0.05))}
-        throw ExplorerIssue("Workspace mount transition timed out")
+        throw ExplorerIssue("Workspace mount transition timed out: "+stage)
     }
     func evaluate(_ web:WKWebView,_ script:String)throws->Any?{
         var done=false,value:Any?,failure:Error?
         web.evaluateJavaScript(script){v,e in value=v;failure=e;done=true}
-        try until{done};if let failure=failure{throw failure};return value
+        try until("JavaScript evaluation"){done};if let failure=failure{throw failure};return value
     }
     let (a,first)=try make("First iBook"),(b,second)=try make("Second iBook")
     defer{workspace.hide();a.close();b.close()}
     workspace.open(first,appearance:NSAppearance(named:.darkAqua))
-    try until{first.web.window===workspace.window}
+    try until("initial document mount"){first.web.window===workspace.window}
+    print("PASS: initial document attached to workspace")
     var ready=false;let deadline=Date().addingTimeInterval(12)
     while Date()<deadline{if (try? evaluate(first.web,"window.recursiveUIReady === true")) as? Bool==true{ready=true;break};RunLoop.current.run(until:Date().addingTimeInterval(0.05))}
     guard ready else{throw ExplorerIssue("Embedded recursive editor failed to start")}
     _=try evaluate(first.web,"window.workspaceTestMarker='retained'; true")
     workspace.open(second,appearance:NSAppearance(named:.darkAqua))
-    try until{second.web.window===workspace.window&&first.web.window !== workspace.window}
-    workspace.showFiles();try until{second.web.window !== workspace.window}
-    workspace.select(first.url);try until{first.web.window===workspace.window}
+    try until("second document mount and first document detach"){second.web.window===workspace.window&&first.web.window !== workspace.window}
+    print("PASS: second document attached; first detached")
+    workspace.showFiles();try until("return to Files"){second.web.window !== workspace.window}
+    print("PASS: Files view restored")
+    workspace.select(first.url);try until("reselect first document"){first.web.window===workspace.window}
     guard try evaluate(first.web,"window.workspaceTestMarker") as? String=="retained" else{throw ExplorerIssue("Document editor reloaded during tab navigation")}
-    workspace.separate(first);try until{first.web.window===a.window}
-    workspace.open(first,appearance:NSAppearance(named:.darkAqua));try until{first.web.window===workspace.window}
+    workspace.separate(first);try until("separate window"){first.web.window===a.window}
+    print("PASS: editor transferred to separate window")
+    workspace.open(first,appearance:NSAppearance(named:.darkAqua));try until("re-embed separate window"){first.web.window===workspace.window}
     guard try evaluate(first.web,"window.workspaceTestMarker") as? String=="retained" else{throw ExplorerIssue("Editor reloaded during window transfer")}
     print("PASS: integrated native workspace, two document tabs, Files return, live WebKit retention and optional separate window")
 }
