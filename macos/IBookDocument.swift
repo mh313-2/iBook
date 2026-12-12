@@ -2,6 +2,7 @@ import AppKit
 import WebKit
 import Foundation
 import UniformTypeIdentifiers
+import CryptoKit
 
 // Each file contains the full book, not a pointer to the aggregated cache.
 struct IBookDocument {
@@ -142,7 +143,27 @@ final class DocumentWriter:NSObject,WKScriptMessageHandlerWithReply {
         expected=raw
         super.init()
     }
-    func save(book:[String:Any]) throws {
+    static func revision(_ data:Data)->String {
+        SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
+    }
+    var initialRevision:String {Self.revision(expected)}
+    private func readCurrent() throws -> Data {
+        let v=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+        guard v.isRegularFile==true,v.isSymbolicLink != true,(v.fileSize ?? Int.max)<=IBookDocument.maxBytes else{throw ExplorerIssue("Document unavailable or moved; reopen it")}
+        let data=try Data(contentsOf:url)
+        guard data.count<=IBookDocument.maxBytes else{throw ExplorerIssue("Document exceeds size limit")}
+        return data
+    }
+    func checkRevision(_ known:String) throws -> [String:Any] {
+        let raw=try readCurrent()
+        let revision=Self.revision(raw)
+        if revision==known{return ["ok":true,"changed":false]}
+        let document=try IBookDocument(data:raw)
+        guard document.id==identity else{throw ExplorerIssue("File has a different book identity; reopen it")}
+        let json=try JSONSerialization.data(withJSONObject:document.book,options:[.sortedKeys])
+        return ["ok":true,"changed":true,"revision":revision,"book":String(decoding:json,as:UTF8.self)]
+    }
+    func save(book:[String:Any],baseRevision:String?=nil) throws {
         let next=try IBookDocument(book:book)
         guard next.id==identity else{throw ExplorerIssue("Cannot replace the book identity")}
         let replacement=try next.data()
@@ -158,10 +179,10 @@ final class DocumentWriter:NSObject,WKScriptMessageHandlerWithReply {
                 let v=try target.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
                 guard v.isRegularFile==true,v.isSymbolicLink != true,(v.fileSize ?? Int.max)<=IBookDocument.maxBytes else{throw ExplorerIssue("Document unavailable; reopen it")}
                 let current=try Data(contentsOf:target)
-                guard current==expected else{throw ExplorerIssue("The file changed outside this window. Reopen it before editing.")}
+                guard baseRevision.map({Self.revision(current)==$0}) ?? (current==expected) else{throw ExplorerIssue("The file has a newer revision. Finish or cancel this edit and review the update before saving.")}
                 let prior=try IBookDocument(data:current)
                 guard prior.id==identity else{throw ExplorerIssue("Document identity changed")}
-                if try prior.data()==replacement{return}
+                if try prior.data()==replacement{expected=current;return}
                 try FileManager.default.createDirectory(at:backupRoot,withIntermediateDirectories:true)
                 try current.write(to:backupRoot.appendingPathComponent(identity+"-"+UUID().uuidString+".ibook"),options:.withoutOverwriting)
                 guard try Data(contentsOf:target)==current else{throw ExplorerIssue("Document changed during save")}
@@ -173,14 +194,21 @@ final class DocumentWriter:NSObject,WKScriptMessageHandlerWithReply {
         if let error=failure{throw error}
     }
     func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,replyHandler:@escaping(Any?,String?)->Void){
-        guard message.name=="documentSave",message.frameInfo.isMainFrame,
-              message.frameInfo.request.url?.absoluteString=="about:blank",
-              let raw=message.body as? String,raw.utf8.count<=IBookDocument.maxBytes,
-              let book=(try? JSONSerialization.jsonObject(with:Data(raw.utf8))) as? [String:Any] else{
-            replyHandler(["ok":false,"error":"Invalid document save request"],nil);return
+        guard message.frameInfo.isMainFrame,message.frameInfo.request.url?.absoluteString=="about:blank",
+              let raw=message.body as? String,raw.utf8.count<=IBookDocument.maxBytes+1024,
+              let request=(try? JSONSerialization.jsonObject(with:Data(raw.utf8))) as? [String:Any],
+              let revision=request["revision"] as? String,
+              revision.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil else{
+            replyHandler(["ok":false,"error":"Invalid document request"],nil);return
         }
-        do{try save(book:book);replyHandler(["ok":true],nil)}
-        catch{replyHandler(["ok":false,"error":error.localizedDescription],nil)}
+        do{
+            if message.name=="documentRevision" {
+                replyHandler(try checkRevision(revision),nil)
+            }else if message.name=="documentSave",let book=request["book"] as? [String:Any] {
+                try save(book:book,baseRevision:revision)
+                replyHandler(["ok":true,"revision":initialRevision],nil)
+            }else{throw ExplorerIssue("Unsupported document request")}
+        }catch{replyHandler(["ok":false,"error":error.localizedDescription],nil)}
     }
 }
 func documentEditingSelfTest(url:URL,document:IBookDocument,backupRoot:URL) throws {
@@ -203,7 +231,26 @@ func documentEditingSelfTest(url:URL,document:IBookDocument,backupRoot:URL) thro
     rejected=false
     do{try writer.save(book:book)}catch{rejected=true}
     guard rejected,try Data(contentsOf:url)==externalData else{throw ExplorerIssue("External edit overwritten")}
-    print("PASS: direct chapter and lesson edits, stable document identity, revision backup and external-change protection")
+    let detected=try writer.checkRevision(writer.initialRevision)
+    guard detected["changed"] as? Bool==true,let revision=detected["revision"] as? String,
+          let raw=detected["book"] as? String,
+          let next=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
+          next["title"] as? String=="External edit" else{throw ExplorerIssue("External revision not detected")}
+    let unchanged=try writer.checkRevision(revision)
+    guard unchanged["changed"] as? Bool==false else{throw ExplorerIssue("Unchanged revision unnecessarily returned")}
+    rejected=false
+    do{try writer.save(book:book,baseRevision:writer.initialRevision)}catch{rejected=true}
+    guard rejected,try Data(contentsOf:url)==externalData else{throw ExplorerIssue("Stale revision accepted")}
+    var updated=next;updated["title"]="Edited after reload"
+    try writer.save(book:updated,baseRevision:revision)
+    guard try IBookDocument(url:url).title=="Edited after reload" else{throw ExplorerIssue("Reloaded revision not editable")}
+    var wrong=updated;wrong["id"]="other-book"
+    let wrongData=try IBookDocument(book:wrong).data()
+    try wrongData.write(to:url,options:.atomic)
+    rejected=false
+    do{_=try writer.checkRevision(writer.initialRevision)}catch{rejected=true}
+    guard rejected,try Data(contentsOf:url)==wrongData else{throw ExplorerIssue("Replacement identity accepted")}
+    print("PASS: direct chapter and lesson edits, stable document identity, revision backup, external-change protection, live revision detection and stale-save rejection")
 }
 
 // One editable document window, no shared library bridge or credentials.
@@ -218,6 +265,7 @@ final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,WKUIDele
         let support=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
         let writer=try DocumentWriter(url:url,document:document,backupRoot:support.appendingPathComponent("iBook/document-edit-backups",isDirectory:true))
         config.userContentController.addScriptMessageHandler(writer,contentWorld:.page,name:"documentSave")
+        config.userContentController.addScriptMessageHandler(writer,contentWorld:.page,name:"documentRevision")
         let workspaceStore=try DocumentWorkspaceStore(root:support.appendingPathComponent("iBook/document-workspaces",isDirectory:true),identity:document.id)
         let workspace=workspaceStore.load(book:document.book)
         config.userContentController.addScriptMessageHandler(workspaceStore,contentWorld:.page,name:"documentWorkspace")
@@ -238,7 +286,7 @@ final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,WKUIDele
         var state:[String:Any]=["lib":["schema":1,"books":[document.book]],"theme":workspace.theme ?? (dark ? "dark":"light"),"last":NSNull(),"base":NSNull(),"url":""]
         if let last=workspace.last {state["last"]=last}
         if let history=metadata["history"] {state["history"]=history}
-        let payload=try JSONSerialization.data(withJSONObject:["state":state,"workspace":metadata],options:[.sortedKeys]).base64EncodedString()
+        let payload=try JSONSerialization.data(withJSONObject:["state":state,"workspace":metadata,"revision":writer.initialRevision],options:[.sortedKeys]).base64EncodedString()
         guard let template=Bundle.main.url(forResource:"document",withExtension:"html") else{throw ExplorerIssue("Missing shared document reader")}
         let source=try String(contentsOf:template,encoding:.utf8)
         let marker="__IBOOK_DOCUMENT_PAYLOAD__"

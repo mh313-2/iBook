@@ -48,6 +48,9 @@ New empty iBooks contain no automatically created chapters. Opening a standalone
 ## Persistent document workspaces (1.7)
 Standalone books now restore tabs, active view/lesson, grouped reading history, theme, sidebar preference and main-page scroll position from local metadata in document-workspaces/<book-id>.json. A Finder rename or move does not change the identity. Duplicate copies sharing the same ID share reading metadata; separate windows can have last-writer-wins navigation state. Book bytes remain unchanged by reading. Deleted lessons are reconciled when reopening; invalid metadata is rejected, and corrupt existing metadata is preserved. Workspace data is private and is not uploaded. In-lesson iframe scroll and interactive widget state are not persisted, and external content changes still require reopening.
 
+## Live document revisions (1.8)
+Visible standalone document windows check their current file revision every five seconds and on focus. A validated external update with the same permanent book ID is applied automatically only when no lesson, editing dialog, quick switcher, tab overview or active input is open. Unchanged lesson frames and navigation tabs are preserved; changed/deleted lesson frames are invalidated. Saves carry the exact base file hash and reject stale revisions. A missing, moved, corrupt or replaced file is reported without changing the open book; reopen a moved document. This is local polling, not an OS background service. Managed linked files still receive GitHub revisions while the app is active. Unsaved dialog text is not discarded by reload.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.

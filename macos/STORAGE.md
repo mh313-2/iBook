@@ -32,3 +32,6 @@ Single-document UI restores main editor actions and uses a narrowly scoped nativ
 
 ## Persistent workspace (1.7)
 Local metadata keyed by permanent book ID stores bounded, validated navigation fields only. Standalone document content is always loaded from the actual file, never from the workspace. Invalid references are reconciled on open. Metadata does not travel with the document to another device. Duplicate copies of one stable ID share the workspace. No lesson-frame state persistence or live reload yet.
+
+## Live revisions (1.8)
+Visible single-document windows check the on-disk SHA-256 revision every five seconds. Main-frame-only revision requests return validated same-ID content; safe navigation gates defer applying updates. All saves include the actual displayed base revision, preventing stale writes after a concurrent edit. No automatic reload while an interactive lesson or editing dialog is open. Moves of an already open file require reopening. No new access to other files or GitHub from the document bridge.
