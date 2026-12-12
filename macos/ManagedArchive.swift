@@ -99,7 +99,8 @@ struct ManagedArchive {
         let doc=try IBookDocument(url:url)
         let incoming=try IBookDocument(book:remote)
         let digest=try ArchiveIndex.digest(doc.book)
-        guard doc.id==record.id,incoming.id==doc.id,digest==ArchiveIndex.digest(incoming.book) else{throw ExplorerIssue("The file must match the last verified GitHub version before it can be linked. No files were changed.")}
+        let remoteDigest=try ArchiveIndex.digest(incoming.book)
+        guard doc.id==record.id,incoming.id==doc.id,digest==remoteDigest else{throw ExplorerIssue("The file must match the last verified GitHub version before it can be linked. No files were changed.")}
         try set(root:root,id:doc.id,digest:digest)
     }
     func unenroll(root:URL,id:String) throws {try set(root:root,id:id,digest:nil)}
