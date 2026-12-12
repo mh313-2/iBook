@@ -634,6 +634,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     @objc func search() { command("search") }
     @objc func sync() { command("sync") }
     func command(_ name: String) {
+        if let key=NSApp.keyWindow,let document=documentWindows.values.first(where:{$0.window===key}) {
+            document.command(name)
+            return
+        }
         web.evaluateJavaScript("window.folioMacCommand && window.folioMacCommand('\(name)')", completionHandler: nil)
     }
     func makeMenus() {

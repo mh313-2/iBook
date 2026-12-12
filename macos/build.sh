@@ -44,6 +44,7 @@ Path(sys.argv[2]).write_text(s, encoding="utf-8")
 PY
 python3 macos/polish.py "$app/Resources/index.html"
 python3 macos/interactions.py "$app/Resources/index.html"
+python3 macos/document_reader.py "$app/Resources/index.html" "$app/Resources/document.html"
 python3 - "$app/Resources/index.html" "$tmp/interface.js" <<'PY'
 import sys
 from pathlib import Path
@@ -60,6 +61,22 @@ class Scripts(HTMLParser):
 s=Scripts(); s.feed(Path(sys.argv[1]).read_text()); Path(sys.argv[2]).write_text("\n".join(s.parts))
 PY
 node --check "$tmp/interface.js"
+python3 - "$app/Resources/document.html" "$tmp/document-interface.js" <<'PY'
+from html.parser import HTMLParser
+from pathlib import Path
+import sys
+class Scripts(HTMLParser):
+    def __init__(self):
+        super().__init__(); self.inside=False; self.parts=[]
+    def handle_starttag(self,tag,attrs):
+        if tag=="script": self.inside=True
+    def handle_endtag(self,tag):
+        if tag=="script": self.inside=False
+    def handle_data(self,data):
+        if self.inside:self.parts.append(data)
+s=Scripts();s.feed(Path(sys.argv[1]).read_text());Path(sys.argv[2]).write_text("\n".join(s.parts))
+PY
+node --check "$tmp/document-interface.js"
 # Generate a native icon from the original vector artwork.
 xcrun swift macos/icon.swift "$tmp/icon.png"
 mkdir "$tmp/iBook.iconset"
@@ -94,8 +111,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ibook</string></array></dict>
 </dict></array>
-<key>CFBundleShortVersionString</key><string>1.5.0</string>
-<key>CFBundleVersion</key><string>11</string>
+<key>CFBundleShortVersionString</key><string>1.6.0</string>
+<key>CFBundleVersion</key><string>12</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -122,6 +139,7 @@ test -x "$roundtrip/MacOS/iBook"
 lipo "$roundtrip/MacOS/iBook" -verify_arch arm64 x86_64
 codesign --verify --deep --strict "$tmp/roundtrip/iBook.app"
 cmp "$app/Resources/index.html" "$roundtrip/Resources/index.html"
+cmp "$app/Resources/document.html" "$roundtrip/Resources/document.html"
 cmp "$app/Resources/library.json" "$roundtrip/Resources/library.json"
 "$roundtrip/MacOS/iBook" --self-test "$roundtrip/Resources/library.json"
 # Native window lifetime regression; no user state or network needed.

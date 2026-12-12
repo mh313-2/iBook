@@ -88,35 +88,24 @@ final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,NSWindow
         super.init(window:window)
         window.delegate=self
         web.navigationDelegate=self
-        let payload=try document.data().base64EncodedString()
         let dark=appearance?.bestMatch(from:[.darkAqua,.aqua]) != .aqua
-        let css=dark ? "color-scheme:dark;--bg:#000;--side:#141414;--ink:#eee;--muted:#aaa;--border:#292929;--accent:#48d597;" : "color-scheme:light;--bg:#fff;--side:#f4f4f4;--ink:#181818;--muted:#666;--border:#ddd;--accent:#08794c;"
-        let html="""
-        <!doctype html><html><head><meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src about: 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-        <style>
-        :root{\(css)}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px -apple-system,BlinkMacSystemFont,sans-serif;display:flex;height:100vh}aside{width:260px;flex:none;overflow:auto;background:var(--side);border-right:1px solid var(--border);padding:20px 12px}h1{font-size:19px;margin:8px 8px 18px}h2{font-size:12px;color:var(--muted);margin:22px 8px 8px}button{display:block;width:100%;text-align:left;padding:9px 10px;border:0;background:transparent;color:inherit;border-radius:8px;font:inherit;cursor:pointer}button:hover,button[aria-current=true]{background:var(--border);color:var(--accent)}main{flex:1;min-width:0;display:flex;flex-direction:column}header{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--border)}header button{width:auto}#title{font-weight:600;flex:1}iframe{flex:1;width:100%;border:0;background:var(--bg)}#empty{padding:32px;color:var(--muted)}body.hidden-nav aside{display:none}
-        </style></head><body><aside id="nav"><h1 id="book"></h1></aside><main><header><button id="toggle" aria-label="Toggle chapters">☰</button><span id="title">Choose a lesson</span><span style="color:var(--muted);font-size:11px">Local document</span></header><div id="empty">Select a lesson to begin.</div><iframe id="lesson" sandbox="allow-scripts" title="Interactive lesson" hidden></iframe></main>
-        <script>
-        const doc=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(payload)'),c=>c.charCodeAt(0)))).book;
-        const el=id=>document.getElementById(id);
-        el('book').textContent=doc.title;
-        el('toggle').onclick=()=>document.body.classList.toggle('hidden-nav');
-        let active=null;
-        for(const chapter of doc.chapters){
-          const heading=document.createElement('h2');heading.textContent=chapter.title;el('nav').append(heading);
-          for(const lesson of chapter.lessons){
-            const b=document.createElement('button');b.textContent=lesson.title;
-            b.onclick=()=>{if(active)active.removeAttribute('aria-current');active=b;b.setAttribute('aria-current','true');el('title').textContent=lesson.title;el('empty').hidden=true;el('lesson').hidden=false;el('lesson').srcdoc=lesson.html};
-            el('nav').append(b);
-          }
-        }
-        </script></body></html>
-        """
+        let state:[String:Any]=["lib":["schema":1,"books":[document.book]],"theme":dark ? "dark":"light","last":NSNull(),"base":NSNull(),"url":""]
+        let payload=try JSONSerialization.data(withJSONObject:state,options:[.sortedKeys]).base64EncodedString()
+        guard let template=Bundle.main.url(forResource:"document",withExtension:"html") else{throw ExplorerIssue("Missing shared document reader")}
+        let source=try String(contentsOf:template,encoding:.utf8)
+        let marker="__IBOOK_DOCUMENT_PAYLOAD__"
+        guard source.components(separatedBy:marker).count==2 else{throw ExplorerIssue("Invalid document reader template")}
+        let html=source.replacingOccurrences(of:marker,with:payload)
+        web.underPageBackgroundColor=dark ? .black:.white
+        window.backgroundColor=dark ? .black:.white
         web.loadHTMLString(html,baseURL:nil)
         window.center()
     }
     required init?(coder:NSCoder){fatalError("init(coder:) is unsupported")}
+    func command(_ name:String) {
+        guard ["library","search","resume","settings","sidebar","back","palette","new","tabs"].contains(name) else{return}
+        web.evaluateJavaScript("window.folioMacCommand && window.folioMacCommand('\(name)')",completionHandler:nil)
+    }
     func windowWillClose(_ notification:Notification){onClose?()}
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
         guard let frame=action.targetFrame,let url=action.request.url else{decisionHandler(.cancel);return}

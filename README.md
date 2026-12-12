@@ -36,6 +36,9 @@ The Mac now uses manifest.json and individual books/<id>.ibook files from the pu
 ## Managed Finder files (1.5)
 In Explorer → All iBook Files, right-click a uniquely identified file matching the verified GitHub copy and select Link to GitHub updates. After subsequent successful GitHub sync checks, iBook automatically updates that linked file in its existing location, including after Finder renames or moves within the selected archive. Existing files are never automatically linked. Local edits, duplicate IDs, unavailable files and incomplete scans block updates. Previous revisions are retained in the private managed-book-backups directory; managed-books.json is local authorization metadata. Unlink from GitHub updates to stop automatic changes. Only the active selected archive is considered; no uploads, deletion or closed-app synchronization. Reopen an already open standalone document to view its new revision. The current main reader still uses its compatibility snapshot.
 
+## Unified reader (1.6)
+Opening an .ibook from Finder or Explorer now uses the same graph, navigation, search, tab overview, quick switcher and immersive lesson UI as the main reader. Each standalone window is isolated, read-only, and scoped to one book; it has no native bridge or shared-library synchronization controls. Tabs, history and theme are session-local. Reopen the document to read a new file revision. The build generates the document interface from the shared Mac interface, validates both JavaScript bundles and checks the packaged resources. Manual WebKit UI testing is still required.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.
