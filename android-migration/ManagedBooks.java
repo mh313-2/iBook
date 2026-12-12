@@ -79,6 +79,8 @@ final class ManagedBooks {
         synchronized(WRITE_LOCK){
             String selected=root();requireGrant(uri,selected);
             JSONObject local=document(read(uri));String id=local.getString("id");
+            ArchiveIndex.Result index=ArchiveIndex.scan(resolver,Uri.parse(selected));
+            if(!index.unique(id,DocumentsContract.getDocumentId(uri)))throw new IOException("Link blocked: duplicate identity, missing file or incomplete archive scan");
             JSONObject upstream=remote(snapshot).get(id);
             if(upstream==null||!digest(local).equals(digest(upstream)))throw new IOException("The local book must match the verified GitHub copy before linking. Nothing was overwritten.");
             JSONObject reg=registry();JSONObject previous=reg.optJSONObject(id);
@@ -108,6 +110,7 @@ final class ManagedBooks {
             JSONObject reg=registry();String selected=root();
             if(selected.isEmpty())return;
             ArrayList<String> ids=new ArrayList<>();Iterator<String> keys=reg.keys();while(keys.hasNext())ids.add(keys.next());
+            ArchiveIndex.Result index=null;
             for(String id:ids){
                 JSONObject b=reg.getJSONObject(id);
                 if(!DocumentSession.id(id)||!selected.equals(b.optString("root"))||b.optBoolean("pending"))continue;
@@ -120,6 +123,8 @@ final class ManagedBooks {
                     String current=digest(local),incoming=digest(upstream);
                     if(current.equals(incoming)){b.put("baseline",current).put("status","Linked · current");continue;}
                     if(!canReplace(b.optString("baseline"),current)){b.put("status","Local changes protected");continue;}
+                    if(index==null)index=ArchiveIndex.scan(resolver,Uri.parse(selected));
+                    if(!index.unique(id,DocumentsContract.getDocumentId(uri))){b.put("status","Update blocked · duplicate identity or incomplete archive index");continue;}
                     String raw=new JSONObject().put("format","com.foliostudio.ibook.document").put("version",1).put("book",upstream).toString(2);
                     byte[] replacement=raw.getBytes(StandardCharsets.UTF_8);
                     ArchiveExplorer.validateDocument(raw);

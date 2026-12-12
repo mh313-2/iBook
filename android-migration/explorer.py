@@ -17,6 +17,7 @@ edit(java/"MainActivity.java",[
 ('case "getBackup": return GitHubSync.readFile(backup,GitHubSync.MAX_STATE);', '''case "getBackup": return GitHubSync.readFile(backup,GitHubSync.MAX_STATE);
         case "archiveChoose": runOnUiThread(()->chooseArchive());return true;
         case "archiveList": return archive.list();
+        case "archiveIndex": return archive.index(args.getString("mode"));
         case "archiveEnter": return archive.enter(args.getString("token"));
         case "archiveUp": return archive.up();
         case "archiveRead": return archive.read(args.getString("token"));
@@ -95,6 +96,8 @@ html[data-theme=dark] .archive-screen{background:#000;color:#eee;--ex-bg:#000;--
 .archive-empty p{font-size:13px;margin-bottom:16px}
 .archive-footer{flex:none;padding:10px 20px;border-top:1px solid var(--ex-line);color:var(--ex-muted);display:flex;justify-content:space-between;font-size:11px;gap:8px}
 .archive-screen[aria-busy=true] .archive-items{opacity:.6}
+.archive-index-warning{display:flex;align-items:center;gap:8px;padding:8px 20px;color:var(--ex-muted);font-size:12px;border-bottom:1px solid var(--ex-line)}
+.archive-row .archive-duplicate{font-weight:600;color:var(--ex-mint)}
 @media(min-width:720px){.archive-title{padding:26px 32px 16px}.archive-tools{padding:0 26px 16px}.archive-items{padding:0 26px 20px}.archive-items.grid-mode{grid-template-columns:repeat(auto-fill,minmax(145px,1fr))}}
 @media(max-width:360px){.header-explorer{width:30px!important;min-width:30px}.archive-top{padding-inline:5px}.archive-tools{padding-inline:8px}.archive-sort{max-width:64px}.archive-title{padding-inline:14px}.archive-icon{width:40px}}
 </style></head>"""),
@@ -128,7 +131,7 @@ function closeArchive(){
 }
 function archiveBack(){
   if(archiveBusy)return;
-  if(archiveListing?.up)archiveAction('archiveUp');else closeArchive();
+  if(archiveListing?.indexMode)archiveAction('archiveList');else if(archiveListing?.up)archiveAction('archiveUp');else closeArchive();
 }
 async function archiveAction(method,args={}){
   if(archiveBusy)return;
@@ -137,7 +140,7 @@ async function archiveAction(method,args={}){
   try{
     const data=await native.rpc(method,args);
     if(epoch!==archiveEpoch||!archiveVisible())return;
-    if(method==='archiveEnter'||method==='archiveUp')archiveQuery='';
+    if(method==='archiveEnter'||method==='archiveUp'||method==='archiveIndex'||(method==='archiveList'&&archiveListing?.indexMode))archiveQuery='';
     showArchive(data)
   }catch(e){if(epoch===archiveEpoch)notice(e.message)}
   finally{archiveBusy=false;$('archiveScreen').setAttribute('aria-busy','false')}
@@ -150,6 +153,9 @@ function archiveChoose(){
 function archiveLocations(){
   modal('Locations',d=>{
     const m=el('div','menu');m.append(btn(archiveListing?.selected?'Change Archive…':'Choose Archive…',archiveChoose,''));
+    if(archiveListing?.selected){
+      m.append(btn('Current folder',()=>{d.close();archiveAction('archiveList')},''),btn('All iBook Files',()=>{d.close();archiveAction('archiveIndex',{mode:'all'})},''),btn('Duplicate IDs',()=>{d.close();archiveAction('archiveIndex',{mode:'duplicates'})},''));
+    }
     if(archiveListing?.selected)m.append(btn('Forget Archive',async()=>{
       try{await native.rpc('archiveForget',{});d.close();archiveQuery='';showArchive({selected:false})}catch(e){notice(e.message)}
     },''));
@@ -170,7 +176,7 @@ function drawArchiveItems(){
   list.classList.toggle('grid-mode',archiveGrid);
   list.replaceChildren();
   const q=archiveQuery.trim().toLocaleLowerCase();
-  const items=(archiveListing.items||[]).filter(item=>item.name.toLocaleLowerCase().includes(q)).sort((a,b)=>{
+  const items=(archiveListing.items||[]).filter(item=>[item.name,item.filename,item.path,item.search].filter(Boolean).join(' ').toLocaleLowerCase().includes(q)).sort((a,b)=>{
     if(a.folder!==b.folder)return a.folder?-1:1;
     const order=a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'});
     return archiveSort==='reverse'?-order:order;
@@ -179,7 +185,8 @@ function drawArchiveItems(){
   for(const item of items){
     const row=btn('',()=>item.folder?archiveAction('archiveEnter',{token:item.token}):archiveImport(item),'archive-row'+(item.folder?' folder':''));
     const name=el('span','archive-name',item.name);
-    name.append(el('small','',item.folder?'Folder':'iBook document'));
+    name.append(el('small','',item.folder?'Folder':item.path||'iBook document'));
+    if(item.duplicate)name.append(el('small','archive-duplicate','Duplicate book identity'));
     const chevron=archiveIcon('chevron');chevron.classList.add('archive-chevron');
     row.append(archiveIcon(item.folder?'folder':'book'),name,chevron);
     if(item.folder){list.append(row)}else{
@@ -199,8 +206,8 @@ function showArchive(data){
   const top=el('header','archive-top');
   top.append(archiveIconButton('back','Close Explorer',closeArchive),el('strong','','Explorer'));
   if(data.selected){
-    const up=archiveIconButton('up','Parent folder',()=>archiveAction('archiveUp'));up.disabled=!data.up;
-    top.append(up,archiveIconButton('refresh','Refresh',()=>archiveAction('archiveList')));
+    const up=archiveIconButton('up',data.indexMode?'Back to folder':'Parent folder',()=>archiveAction(data.indexMode?'archiveList':'archiveUp'));up.disabled=!data.up;
+    top.append(up,archiveIconButton('refresh','Refresh',()=>data.indexMode?archiveAction('archiveIndex',{mode:data.indexMode}):archiveAction('archiveList')));
   }
   top.append(archiveIconButton('more','Locations',archiveLocations));screen.append(top);
   if(!data.selected){
@@ -212,9 +219,10 @@ function showArchive(data){
   const header=el('div','archive-title'),titles=el('div');
   titles.append(el('h1','',data.name||'Archive'),el('p','archive-path',data.path||data.name||'Archive'));
   header.append(titles);
-  const addButton=btn('',archiveAddMenu,'archive-add');addButton.append(archiveIcon('plus'),el('span','','Add iBook'));addButton.disabled=!data.writable;header.append(addButton);screen.append(header);
+  const addButton=btn('',archiveAddMenu,'archive-add');addButton.append(archiveIcon('plus'),el('span','','Add iBook'));addButton.disabled=!data.writable;if(!data.indexMode)header.append(addButton);screen.append(header);
+  if(data.indexMode&&!data.complete){const warning=el('div','archive-index-warning','Partial results · some folders or books could not be indexed.');warning.append(btn('Details',()=>modal('Index details',d=>{for(const issue of data.issues||[])d.append(el('p','muted',issue));actions(d,btn('Close',()=>d.close()))}),'secondary'));screen.append(warning)}
   const tools=el('div','archive-tools'),search=el('label','archive-search'),input=el('input');
-  input.type='search';input.placeholder='Search this folder';input.setAttribute('aria-label','Search this folder');input.value=archiveQuery;input.oninput=()=>{archiveQuery=input.value;drawArchiveItems()};
+  input.type='search';input.placeholder=data.indexMode?'Search all books':'Search this folder';input.setAttribute('aria-label',input.placeholder);input.value=archiveQuery;input.oninput=()=>{archiveQuery=input.value;drawArchiveItems()};
   search.append(archiveIcon('search'),input);tools.append(search);
   const listButton=archiveIconButton('list','List view',()=>changeArchiveView(false));
   const gridButton=archiveIconButton('grid','Icon view',()=>changeArchiveView(true));
@@ -226,7 +234,7 @@ function showArchive(data){
   for(const [value,label] of [['name','A–Z'],['reverse','Z–A']]){const o=el('option','',label);o.value=value;sort.append(o)}
   sort.value=archiveSort;sort.onchange=()=>{archiveSort=sort.value;drawArchiveItems()};tools.append(sort);screen.append(tools);
   const list=el('div','archive-items');list.id='archiveItems';screen.append(list);
-  const foot=el('footer','archive-footer'),count=el('span','','');count.id='archiveCount';foot.append(count,el('span','',data.writable?'Local files protected':'Read-only folder'));screen.append(foot);
+  const foot=el('footer','archive-footer'),count=el('span','','');count.id='archiveCount';foot.append(count,el('span','',data.indexMode?(data.complete?'Archive indexed':'Incomplete scan'):data.writable?'Local files protected':'Read-only folder'));screen.append(foot);
   drawArchiveItems();
 }
 function changeArchiveView(value){
@@ -291,5 +299,5 @@ async function archiveImport(item){
 }
 function exportBackup(){""")
 ])
-edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 14; versionName '1.6.0'")])
+edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 15; versionName '1.7.0'")])
 print("Android SAF Explorer overlay applied")

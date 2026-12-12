@@ -79,6 +79,26 @@ final class ArchiveExplorer {
     private Entry item(String token)throws IOException{
         Entry e=visible.get(token);if(e==null)throw new IOException("Refresh this folder first");return e;
     }
+    synchronized JSONObject index(String mode)throws Exception{
+        if(tree==null)throw new IOException("Choose an archive first");
+        if(!"all".equals(mode)&&!"duplicates".equals(mode))throw new IOException("Unknown index view");
+        ArchiveIndex.Result scanned=ArchiveIndex.scan(resolver,tree);
+        JSONArray rows=new JSONArray();visible.clear();
+        ArrayList<ArchiveIndex.Record> sorted=new ArrayList<>(scanned.records);
+        sorted.sort(Comparator.comparing((ArchiveIndex.Record b)->b.title,String.CASE_INSENSITIVE_ORDER).thenComparing(b->b.path));
+        for(ArchiveIndex.Record b:sorted){
+            boolean duplicate=scanned.byId.get(b.bookId).size()>1;
+            if("duplicates".equals(mode)&&!duplicate)continue;
+            String token=UUID.randomUUID().toString();
+            visible.put(token,new Entry(b.documentId,b.name,b.mime,b.flags));
+            rows.put(new JSONObject().put("token",token).put("name",b.title).put("filename",b.name).put("path",b.path).put("search",b.search).put("duplicate",duplicate).put("folder",false));
+        }
+        return new JSONObject().put("selected",true).put("name","duplicates".equals(mode)?"Duplicate IDs":"All iBook Files")
+            .put("path",scanned.complete?"Selected archive · indexed":"Partial archive index")
+            .put("indexMode",mode).put("complete",scanned.complete).put("issues",new JSONArray(scanned.issues))
+            .put("visited",scanned.visited).put("duplicateCount",scanned.duplicateCount())
+            .put("up",true).put("writable",false).put("items",rows);
+    }
     synchronized JSONObject enter(String token)throws Exception{
         Entry e=item(token);
         if(!DIR.equals(e.mime)||parents.contains(e.id)||parents.size()>=128)throw new IOException("Cannot open this folder");
