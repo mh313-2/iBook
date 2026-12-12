@@ -15,6 +15,7 @@ final class ArchiveExplorer {
     private final SharedPreferences preferences;
     private Uri tree;
     private final ArrayList<String> parents=new ArrayList<>();
+    private final ArrayList<String> parentNames=new ArrayList<>();
     private final Map<String,Entry> visible=new HashMap<>();
     private static final String DIR=DocumentsContract.Document.MIME_TYPE_DIR;
     private static final String[] COLS={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_FLAGS};
@@ -35,11 +36,11 @@ final class ArchiveExplorer {
         for(UriPermission p:resolver.getPersistedUriPermissions())if(p.getUri().equals(uri)&&p.isReadPermission()){granted=true;break;}
         if(!granted)throw new IOException("Folder permission unavailable");
         if(remember&&!preferences.edit().putString("tree",uri.toString()).commit())throw new IOException("Could not remember folder");
-        tree=uri;parents.clear();parents.add(id);visible.clear();
+        tree=uri;parents.clear();parentNames.clear();parents.add(id);parentNames.add("");visible.clear();
     }
     synchronized void forget(){
         // Do not revoke grants belonging to other application features.
-        tree=null;parents.clear();visible.clear();preferences.edit().remove("tree").apply();
+        tree=null;parents.clear();parentNames.clear();visible.clear();preferences.edit().remove("tree").apply();
     }
     private String current()throws IOException{if(tree==null||parents.isEmpty())throw new IOException("Choose your archive first");return parents.get(parents.size()-1);}
     private Uri uri(String id){return DocumentsContract.buildDocumentUriUsingTree(tree,id);}
@@ -53,6 +54,7 @@ final class ArchiveExplorer {
         if(tree==null)return new JSONObject().put("selected",false);
         String id=current();
         Entry folder=describe(id);
+        parentNames.set(parentNames.size()-1,folder.name==null?"Archive":folder.name);
         if(!DIR.equals(folder.mime))throw new IOException("Selected location is not a folder");
         ArrayList<Entry> items=new ArrayList<>();
         Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id);
@@ -71,7 +73,7 @@ final class ArchiveExplorer {
             String token=UUID.randomUUID().toString();visible.put(token,e);
             rows.put(new JSONObject().put("token",token).put("name",e.name).put("folder",DIR.equals(e.mime)));
         }
-        return new JSONObject().put("selected",true).put("name",folder.name).put("up",parents.size()>1)
+        return new JSONObject().put("selected",true).put("name",folder.name).put("path",android.text.TextUtils.join(" / ",parentNames)).put("up",parents.size()>1)
             .put("writable",(folder.flags&DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE)!=0).put("items",rows);
     }
     private Entry item(String token)throws IOException{
@@ -80,9 +82,9 @@ final class ArchiveExplorer {
     synchronized JSONObject enter(String token)throws Exception{
         Entry e=item(token);
         if(!DIR.equals(e.mime)||parents.contains(e.id)||parents.size()>=128)throw new IOException("Cannot open this folder");
-        parents.add(e.id);visible.clear();return list();
+        parents.add(e.id);parentNames.add(e.name);visible.clear();try{return list();}catch(Exception error){parents.remove(parents.size()-1);parentNames.remove(parentNames.size()-1);throw error;}
     }
-    synchronized JSONObject up()throws Exception{current();if(parents.size()>1)parents.remove(parents.size()-1);visible.clear();return list();}
+    synchronized JSONObject up()throws Exception{current();if(parents.size()>1){parents.remove(parents.size()-1);parentNames.remove(parentNames.size()-1);}visible.clear();return list();}
     static JSONObject validateDocument(String raw)throws Exception{
         if(raw.getBytes(StandardCharsets.UTF_8).length>GitHubSync.MAX_LIBRARY)throw new IOException("Book exceeds size limit");
         JSONObject doc=GitHubSync.parseObject(raw);

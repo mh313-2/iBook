@@ -57,6 +57,9 @@ Android now uses the independent catalog for the known public shared repository 
 ## Android Explorer (1.1)
 Library → Explorer opens a user-selected folder via Android's Storage Access Framework. The app remembers the granted folder and lists its subfolders and .ibook files. New iBook creates an empty file in the current folder; Save shared/local book writes a portable copy; selecting a document offers explicit import as a separate editable app-library copy. Files are never silently overwritten or uploaded. Providers can restrict directory selection or writes. Direct external document editing, live linked file updates, and indexing beyond the current folder remain future work on Android. The existing app state remains unchanged by browsing.
 
+## Android Explorer UI (1.2)
+Explorer is opened via the folder icon in the main top bar, not a button inside Library. The full-screen layout adapts the Mac Explorer to touch: top navigation, parent and refresh, folder title and breadcrumb, Add iBook menu, folder search, list/icon mode, name sort and item count. System Back moves up or closes Explorer; explicit top back closes the screen. Local creation and explicit copy import remain unchanged. No broad storage permissions or direct external editing yet.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.
