@@ -16,7 +16,7 @@ final class ArchiveIndex {
     private static final String[] COLS={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_FLAGS};
     static final class Record {
         final String documentId,name,path,bookId,title,search;
-        final String mime;final int flags;
+        final String mime;final int flags;JSONObject structure;
         Record(String doc,String name,String path,String id,String title,String search,String mime,int flags){
             documentId=doc;this.name=name;this.path=path;bookId=id;this.title=title;this.search=search;this.mime=mime;this.flags=flags;
         }
@@ -37,6 +37,22 @@ final class ArchiveIndex {
     private static final class Folder {
         final String id,path;final int depth;
         Folder(String id,String path,int depth){this.id=id;this.path=path;this.depth=depth;}
+    }
+    static JSONObject previewNode(JSONObject n)throws Exception{
+        JSONObject out=new JSONObject().put("id",n.getString("id")).put("title",n.getString("title"));
+        JSONObject view=n.optJSONObject("view"),cover=n.optJSONObject("preview");
+        if(view!=null&&"graph".equals(view.optString("kind")))out.put("view",new JSONObject().put("kind","graph"));
+        if(cover!=null&&cover.toString().getBytes(StandardCharsets.UTF_8).length<=16384)out.put("preview",cover);
+        return out;
+    }
+    static JSONObject previewStructure(JSONObject book)throws Exception{
+        JSONObject out=previewNode(book);JSONArray chapters=new JSONArray(),cs=book.getJSONArray("chapters");
+        for(int i=0;i<cs.length();i++){
+            JSONObject source=cs.getJSONObject(i),chapter=previewNode(source);JSONArray lessons=new JSONArray(),ls=source.getJSONArray("lessons");
+            for(int j=0;j<ls.length();j++)lessons.put(previewNode(ls.getJSONObject(j)));
+            chapter.put("lessons",lessons);chapters.put(chapter);
+        }
+        return out.put("chapters",chapters);
     }
     static Result scan(ContentResolver resolver,Uri tree)throws Exception{
         if(tree==null||!DocumentsContract.isTreeUri(tree))throw new IOException("Choose an archive first");
@@ -79,9 +95,10 @@ final class ArchiveIndex {
                             for(int n=0;n<ls.length()&&search.length()<8192;n++)search.append(' ').append(ls.getJSONObject(n).getString("title"));
                         }
                         String text=search.substring(0,Math.min(search.length(),8192));
-                        result.metadataBytes+=(path.length()+name.length()+title.length()+text.length()+id.length()+bookId.length())*4;
+                        JSONObject structure=previewStructure(book);
+                        result.metadataBytes+=(path.length()+name.length()+title.length()+text.length()+id.length()+bookId.length())*4+structure.toString().getBytes(StandardCharsets.UTF_8).length;
                         if(result.metadataBytes>MAX_METADATA){result.issue("Index metadata budget reached");stop=true;break;}
-                        result.add(new Record(id,name,path,bookId,title,text,mime,c.getInt(3)));
+                        Record record=new Record(id,name,path,bookId,title,text,mime,c.getInt(3));record.structure=structure;result.add(record);
                     }catch(Exception error){result.issue("Unreadable iBook: "+name);}
                 }
             }catch(Exception error){result.issue("Folder could not be scanned");}

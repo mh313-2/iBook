@@ -1,0 +1,11 @@
+const assert=require('node:assert/strict');
+const {validCover,previewKind}=require('./semantic-previews.js');
+const lesson={id:'l',title:'Lesson',preview:{kind:'summary-cover',mode:'equation',summary:'The derivative is the instantaneous slope.',keyEquation:'f′(x) = lim Δf/Δx'}};
+assert(validCover(lesson.preview));assert(!validCover({...lesson.preview,summary:''}));assert(!validCover({...lesson.preview,keyEquation:null}));
+assert.equal(previewKind({chapters:[{lessons:[lesson]}]},'book'),'cover');
+assert.equal(previewKind({chapters:[{lessons:[lesson,lesson]}]},'book'),'graph');
+assert.equal(previewKind({view:{kind:'graph'},lessons:[lesson]},'chapter'),'graph');
+assert.equal(previewKind(lesson,'lesson'),'cover');
+assert(validCover({kind:'summary-cover',mode:'plot',summary:'Slope is constant.',plot:{xLabel:'x',yLabel:'y',points:[[0,0],[1,1]]}}));
+assert(!validCover({kind:'summary-cover',mode:'plot',summary:'Invalid',plot:{xLabel:'x',yLabel:'y',points:[[0,0],[1,Infinity]]}}));
+console.log('PASS: graph priority, single-document covers, semantic validation and invalid plot rejection');

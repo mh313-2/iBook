@@ -303,6 +303,21 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             }
         }
     }
+    private func previewStructure(_ book:[String:Any])->[String:Any]{
+        func node(_ value:[String:Any])->[String:Any]{
+            var result:[String:Any]=["id":value["id"] as? String ?? "", "title":value["title"] as? String ?? ""]
+            if let view=value["view"] as? [String:Any],view["kind"] as? String=="graph"{result["view"]=["kind":"graph"]}
+            if let cover=value["preview"] as? [String:Any],let raw=try? JSONSerialization.data(withJSONObject:cover),raw.count<=16384{result["preview"]=cover}
+            return result
+        }
+        var result=node(book)
+        result["chapters"]=(book["chapters"] as? [[String:Any]] ?? []).map{chapter -> [String:Any] in
+            var c=node(chapter)
+            c["lessons"]=(chapter["lessons"] as? [[String:Any]] ?? []).map{node($0)}
+            return c
+        }
+        return result
+    }
     func discoverLocal(_ finish:@escaping(Result<Any,Error>)->Void){
         guard !localDiscoveryBusy else{finish(.failure(problem("Archive scan already in progress")));return}
         guard let archive=ManagedArchive.selectedRoot() else{
@@ -329,11 +344,13 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                         }
                     }
                     search=String(search.prefix(8192))
-                    metadataBytes+=record.relativePath.utf8.count+search.utf8.count+document.title.utf8.count+256
+                    let structure=self?.previewStructure(document.book) ?? [:]
+                    let size=(try? JSONSerialization.data(withJSONObject:structure).count) ?? 0
+                    metadataBytes+=record.relativePath.utf8.count+search.utf8.count+document.title.utf8.count+256+size
                     if metadataBytes>4*1024*1024{complete=false;break}
                     let token=try ArchiveIndex.digest(["path":record.relativePath,"id":record.id])
                     records[token]=record
-                    files.append(["id":record.id,"title":document.title,"path":record.relativePath,"token":token,"search":search])
+                    files.append(["id":record.id,"title":document.title,"path":record.relativePath,"token":token,"search":search,"structure":structure])
                 }catch{complete=false}
             }
             if index.records.count>3000{complete=false}

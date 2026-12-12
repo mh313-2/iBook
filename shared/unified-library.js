@@ -54,7 +54,12 @@ function unifiedLocalTile(row){
   if(row.files.length===1)details.append(el('small','unified-path',row.files[0].path));
   op.append(details);
   const m=btn('⋯',()=>unifiedOptions(row),'more');m.setAttribute('aria-label','Manage '+row.title);
-  t.append(op,m);return t;
+  t.append(op,m);
+  const source=row.files.length===1?row.files[0].structure:null;
+  if(source&&Array.isArray(source.chapters))return semanticNodeCard(source,'book',t,()=>unifiedOpen(row),null);
+  const group=el('article','book-graph semantic-card');const panel=el('section','semantic-cover cover-missing');
+  panel.append(el('div','cover-kicker',row.files.length>1?'MULTIPLE LOCAL FILES':'LOCAL DOCUMENT'),el('h3','',row.title),el('p','cover-summary',row.files.length>1?'Choose the actual file to view its content.':'Preview unavailable; refresh Library.'));
+  group.append(panel,t);return group;
 }
 function unifiedHeader(p){
   const controls=el('div','unified-controls');
@@ -78,11 +83,11 @@ function unifiedRoot(p){
     if(row.files.length){grid.append(unifiedLocalTile(row));continue}
     const n=row.app,count=n.chapters.reduce((a,c)=>a+c.lessons.length,0);
     const card=tile({...n,type:'book'},i,n.chapters.length+' chapters · '+count+' lessons · '+unifiedStatus(row),()=>go(n.id));
-    const group=el('article','book-graph');
-    const graph=knowledgeGraph(n,allEntries.filter(e=>e.id===n.id||e.b?.id===n.id));
-    const open=btn('↗',()=>newWorkspaceTab({view:'graph',bookId:n.id}),'graph-open-tab');
-    open.setAttribute('aria-label','Open '+n.title+' graph in new tab');graph.querySelector('.graph-tools')?.prepend(open);
-    group.append(graph,card);grid.append(group);
+    const group=semanticNodeCard(n,'book',card,e=>navigate(find(e.id)),allEntries.filter(e=>e.id===n.id||e.b?.id===n.id));
+    if(previewKind(n,'book')==='graph'){
+      const open=btn('↗',()=>newWorkspaceTab({view:'graph',bookId:n.id}),'graph-open-tab');
+      open.setAttribute('aria-label','Open '+n.title+' graph in new tab');group.querySelector('.graph-tools')?.prepend(open);
+    }grid.append(group);
   }
   if(!rows.length)grid.append(el('div','empty','No books in this view.'));
   p.append(grid);if(unifiedFilter!=='local')p.append(plus('book'));

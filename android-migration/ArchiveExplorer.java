@@ -87,7 +87,7 @@ final class ArchiveExplorer {
         for(ArchiveIndex.Record b:scan.records){
             String token=DocumentRevision.hash((b.documentId+"\n"+b.bookId).getBytes(StandardCharsets.UTF_8));
             next.put(token,b);
-            files.put(new JSONObject().put("id",b.bookId).put("title",b.title).put("path",b.path).put("search",b.search).put("token",token));
+            files.put(new JSONObject().put("id",b.bookId).put("title",b.title).put("path",b.path).put("search",b.search).put("token",token).put("structure",b.structure));
         }
         libraryRecords.clear();libraryRecords.putAll(next);
         return new JSONObject().put("selected",true).put("complete",scan.complete).put("files",files);

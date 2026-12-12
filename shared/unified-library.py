@@ -25,7 +25,7 @@ replace("</style></head>", """
 .unified-controls button{min-height:38px;font-size:12px}
 .unified-controls button:last-child{margin-left:auto}
 .unified-note{font-size:12px;opacity:.7;margin:4px 0 14px}
-.unified-local .open{min-height:112px}
+.unified-local .open{min-height:62px}.unified-local .open .unified-path{text-align:center}
 .unified-local .unified-path{display:block;opacity:.65;font-size:11px;overflow-wrap:anywhere;margin-top:8px}
 </style></head>""")
 target.write_text(s,encoding="utf-8")
