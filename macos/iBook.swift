@@ -695,14 +695,14 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             title.informativeText="Create a real document with folders and HTML lessons at any depth."
             let field=NSTextField(frame:NSRect(x:0,y:0,width:320,height:26));field.placeholderString="Title";title.accessoryView=field;title.window.initialFirstResponder=field
             title.addButton(withTitle:"Continue");title.addButton(withTitle:"Cancel")
-            guard title.runModal()==.alertFirstButtonReturn else{return}
+            guard title.runModal() == .alertFirstButtonReturn else{return}
             document=try RecursiveBook.create(title:field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines))
         }
         let panel=NSSavePanel();panel.allowedContentTypes=[UTType(filenameExtension:"ibook") ?? .data]
         panel.nameFieldStringValue=IBookDocument.proposedName(document.title)
         panel.directoryURL=ManagedArchive.selectedRoot()
         panel.message=bookId==nil ? "Save a new flexible iBook file.":"Save a flexible local copy; the shared app copy remains unchanged. Do not overwrite an existing file."
-        guard panel.runModal()==.OK,let url=panel.url else{return}
+        guard panel.runModal() == .OK,let url=panel.url else{return}
         guard url.pathExtension.lowercased()=="ibook" else{throw problem("Use the .ibook extension")}
         try document.data().write(to:url,options:.withoutOverwriting)
         openDocument(url);web.evaluateJavaScript("window.folioLibraryForeground && window.folioLibraryForeground()",completionHandler:nil)
@@ -724,7 +724,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             let alert=NSAlert();alert.messageText="Enable flexible nesting?"
             alert.informativeText="Save or cancel any unfinished edits first. This converts the actual local file to version 2, retaining all lesson HTML, stable identities and a recovery copy. Older Android builds cannot open version 2. GitHub synchronization is not yet supported for this format."
             alert.addButton(withTitle:"Upgrade and Open");alert.addButton(withTitle:"Cancel")
-            guard alert.runModal()==.alertFirstButtonReturn else{return}
+            guard alert.runModal() == .alertFirstButtonReturn else{return}
             _=try upgradeLegacyFile(url:url,backupRoot:bridge.root.appendingPathComponent("document-edit-backups"),expected:raw)
             if let prior=documentWindows.removeValue(forKey:url){prior.onClose=nil;prior.close()}
             openDocument(url);web.evaluateJavaScript("window.folioLibraryForeground && window.folioLibraryForeground()",completionHandler:nil)
