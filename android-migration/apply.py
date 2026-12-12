@@ -42,6 +42,8 @@ edit(java/"GitHubSync.java",[
             JSONObject envelope=new JSONObject().put("repo",repo()).put("branch",branch()).put("digest",digest).put("library",library);
             writeFile(cache,envelope.toString(),MAX_STATE);
         }
+        // A managed-file failure must not invalidate the verified read-only cache.
+        try{new ManagedBooks(ctx).apply(new JSONObject().put("repo",repo()).put("branch",branch()).put("library",library));}catch(Exception ignored){}
         checked("");return true;
     }
     /** Fetch a single atomic snapshot via the fixed GitHub API host."""),

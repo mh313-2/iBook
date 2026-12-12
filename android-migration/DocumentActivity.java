@@ -97,6 +97,9 @@ public final class DocumentActivity extends Activity {
         return true;
     }
     private JSONObject saveBook(JSONObject args)throws Exception{
+        synchronized(ManagedBooks.WRITE_LOCK){return saveBookLocked(args);}
+    }
+    private JSONObject saveBookLocked(JSONObject args)throws Exception{
         if(!writable)throw new IOException("This file is read-only");
         JSONObject book=args.getJSONObject("book");
         String raw=new JSONObject().put("format","com.foliostudio.ibook.document").put("version",1).put("book",book).toString(2);

@@ -21,6 +21,9 @@ edit(java/"MainActivity.java",[
         case "archiveUp": return archive.up();
         case "archiveRead": return archive.read(args.getString("token"));
         case "archiveOpen": {Uri selected=archive.openUri(args.getString("token"));runOnUiThread(()->startActivity(new Intent(this,DocumentActivity.class).setData(selected)));return true;}
+        case "archiveLinkStatus": return new ManagedBooks(this).status(archive.openUri(args.getString("token")));
+        case "archiveLink": {Uri selected=archive.openUri(args.getString("token"));JSONObject remote=github.snapshot();new ManagedBooks(this).link(selected,remote);return true;}
+        case "archiveUnlink": new ManagedBooks(this).unlink(archive.openUri(args.getString("token")));return true;
         case "archiveCreate": return archive.create(args.getString("raw"));
         case "archiveForget": archive.forget();return true;'''),
 ('    private void js(String code)', '''    private void chooseArchive(){
@@ -79,6 +82,8 @@ html[data-theme=dark] .archive-screen{background:#000;color:#eee;--ex-bg:#000;--
 .archive-row .archive-name{min-width:0;flex:1;overflow-wrap:anywhere;font-size:14px;font-weight:530}
 .archive-row small{display:block;color:var(--ex-muted);font-size:11px;margin-top:3px;font-weight:400}
 .archive-row .archive-chevron{width:15px;height:15px;color:var(--ex-muted)}
+.archive-entry{position:relative;min-width:0}.archive-entry:not(.folder) .archive-row{padding-right:48px}.archive-entry .archive-file-options{position:absolute;right:0;top:6px}
+.grid-mode .archive-entry:not(.folder) .archive-row{padding:26px 8px 12px;height:100%}.grid-mode .archive-entry .archive-file-options{top:0;right:0}
 .archive-items.grid-mode{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));align-content:start;gap:10px}
 .grid-mode .archive-row{flex-direction:column;justify-content:center;text-align:center;gap:7px;background:var(--ex-soft);border:0;border-radius:12px;min-height:122px;padding:12px 8px}
 .grid-mode .archive-row>svg{width:36px;height:36px}
@@ -176,7 +181,10 @@ function drawArchiveItems(){
     const name=el('span','archive-name',item.name);
     name.append(el('small','',item.folder?'Folder':'iBook document'));
     const chevron=archiveIcon('chevron');chevron.classList.add('archive-chevron');
-    row.append(archiveIcon(item.folder?'folder':'book'),name,chevron);list.append(row)
+    row.append(archiveIcon(item.folder?'folder':'book'),name,chevron);
+    if(item.folder){list.append(row)}else{
+      const entry=el('div','archive-entry');entry.append(row,archiveIconButton('more','File options for '+item.name,()=>archiveFileOptions(item),'archive-icon archive-file-options'));list.append(entry)
+    }
   }
   if(!items.length){
     const empty=el('div','archive-empty');
@@ -251,6 +259,30 @@ function archivePlaceBook(){
     d.append(list);actions(d,btn('Cancel',()=>d.close()));
   });
 }
+async function archiveFileOptions(item){
+  if(archiveBusy)return;
+  archiveBusy=true;const epoch=archiveEpoch;
+  try{
+    const link=await native.rpc('archiveLinkStatus',{token:item.token});
+    if(epoch!==archiveEpoch||!archiveVisible())return;
+    modal(item.name,d=>{
+      d.append(el('p','muted',link.status||'Not linked'));
+      const menu=el('div','menu');menu.append(btn('Open',()=>{d.close();archiveImport(item)},''));
+      if(link.linked)menu.append(btn('Unlink from GitHub updates',()=>archiveChangeLink(item,false),''));
+      else menu.append(btn('Link to GitHub updates…',()=>modal('Link this iBook?',confirm=>{
+        confirm.append(el('p','muted','After linking, successful GitHub sync checks may update this actual file only when it matches the last verified revision. Local edits block updates. A recovery copy is saved before each write. Android providers may not support atomic replacement. No uploads.'));
+        actions(confirm,btn('Cancel',()=>confirm.close()),btn('Link',()=>archiveChangeLink(item,true),'primary'));
+      }),''));
+      d.append(menu);actions(d,btn('Close',()=>d.close()));
+    });
+  }catch(e){notice(e.message)}finally{archiveBusy=false}
+}
+async function archiveChangeLink(item,link){
+  if(archiveBusy)return;
+  archiveBusy=true;
+  try{await native.rpc(link?'archiveLink':'archiveUnlink',{token:item.token});if($('dialog').open)$('dialog').close();notice(link?'Linked to GitHub updates':'Unlinked')}
+  catch(e){notice(e.message)}finally{archiveBusy=false}
+}
 async function archiveImport(item){
   if(archiveBusy)return;
   archiveBusy=true;
@@ -259,5 +291,5 @@ async function archiveImport(item){
 }
 function exportBackup(){""")
 ])
-edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 13; versionName '1.5.0'")])
+edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 14; versionName '1.6.0'")])
 print("Android SAF Explorer overlay applied")
