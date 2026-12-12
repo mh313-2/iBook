@@ -889,6 +889,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
         try archiveIndexSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try recursiveSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try knowledgeSearchSelfTest()
+        try recursiveFileSearchSelfTest()
         try catalogSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try managedArchiveSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         exit(0)

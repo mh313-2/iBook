@@ -106,6 +106,80 @@ private struct ExplorerItem: Identifiable {
     }
     var isFolder: Bool {kind == .folder || kind == .directory}
 }
+// Filesystem search is separate from semantic iBook indexing. It inspects
+// names and filesystem metadata only, without parsing or executing files.
+private struct ExplorerFileSearch {
+    struct Result{
+        var items:[ExplorerItem]=[]
+        var total=0
+        var visited=0
+        var complete=true
+        var issues:[String]=[]
+    }
+    static func inside(_ url:URL,_ root:URL)->Bool{
+        let prefix=root.pathComponents
+        return Array(url.pathComponents.prefix(prefix.count))==prefix
+    }
+    static func search(archive:URL,scope:URL,query:String,maxVisited:Int=100_000,maxResults:Int=1000,cancelled:()->Bool={false})->Result{
+        var result=Result()
+        let fm=FileManager.default
+        let base=archive.resolvingSymlinksInPath().standardizedFileURL
+        let start=scope.resolvingSymlinksInPath().standardizedFileURL
+        func warn(_ message:String){
+            result.complete=false
+            if result.issues.count<30{result.issues.append(message)}
+        }
+        guard inside(start,base) else{warn("Search folder is outside the chosen archive");return result}
+        let terms=ArchiveKnowledgeEntry.normalized(String(query.prefix(2048))).split(whereSeparator:\.isWhitespace).prefix(24).map(String.init)
+        guard !terms.isEmpty else{return result}
+        let keys:Set<URLResourceKey>=[.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey,.isAliasFileKey,.fileSizeKey]
+        var pending:[(URL,Int)]=[(start,0)]
+        var seen=Set<URL>()
+        scan: while let (folder,depth)=pending.popLast(){
+            if cancelled(){return result}
+            guard depth<=128 else{warn("Search depth limit reached");continue}
+            let actual=folder.resolvingSymlinksInPath().standardizedFileURL
+            guard actual==folder,inside(actual,base),seen.insert(actual).inserted else{continue}
+            do{
+                let children=try fm.contentsOfDirectory(at:actual,includingPropertiesForKeys:Array(keys),options:[.skipsHiddenFiles,.skipsPackageDescendants])
+                for child in children{
+                    if cancelled(){return result}
+                    guard result.visited<maxVisited else{warn("Search limit reached; choose a smaller folder");break scan}
+                    result.visited+=1
+                    do{
+                        let v=try child.resourceValues(forKeys:keys)
+                        if v.isSymbolicLink==true || v.isAliasFile==true{continue}
+                        let url=child.standardizedFileURL
+                        guard inside(url,base) else{warn("Skipped item outside archive");continue}
+                        let directory=v.isDirectory==true
+                        if directory{
+                            // Do not descend into macOS app bundles or other packages.
+                            if v.isPackage==true || url.pathExtension.lowercased()=="app"{continue}
+                            pending.append((url,depth+1))
+                        }else if v.isRegularFile != true{continue}
+                        let relative=url.pathComponents.dropFirst(base.pathComponents.count).joined(separator:" / ")
+                        let text=ArchiveKnowledgeEntry.normalized(url.lastPathComponent+" "+relative)
+                        guard terms.allSatisfy({text.contains($0)}) else{continue}
+                        result.total+=1
+                        if result.items.count<maxResults{
+                            let bytes=directory ? 0:Int64(v.fileSize ?? 0)
+                            let type=directory ? "Folder":(url.pathExtension.isEmpty ? "File":url.pathExtension.uppercased())
+                            result.items.append(ExplorerItem(id:"disk:"+url.path,name:url.lastPathComponent,detail:relative+" · "+type,kind:directory ? .directory:.document,url:url,bytes:bytes))
+                        }
+                    }catch{warn(child.lastPathComponent+": "+error.localizedDescription)}
+                }
+            }catch{warn(folder.lastPathComponent+": "+error.localizedDescription)}
+        }
+        return result
+    }
+}
+private final class ExplorerSearchCancellation{
+    private let lock=NSLock()
+    private var stopped=false
+    func cancel(){lock.lock();stopped=true;lock.unlock()}
+    var cancelled:Bool{lock.lock();defer{lock.unlock()};return stopped}
+}
+
 private struct ExplorerEdit: Identifiable {
     enum Kind {case newFolder, rename, moveFolder, moveBook}
     let id=UUID()
@@ -243,10 +317,38 @@ private final class ExplorerModel: ObservableObject {
     var activeSession:ExplorerDocumentSession?{sessions.first{$0.url==activeDocument}}
     @Published var organization=ExplorerOrganization()
     @Published var books:[ExplorerBook]=[]
-    @Published var location:ExplorerLocation = .library {didSet{onCheckpointChanged?()}}
+    @Published var location:ExplorerLocation = .library {didSet{onCheckpointChanged?();scheduleFileSearch()}}
     @Published var archiveRoot:URL?
     @Published var diskItems:[ExplorerItem]=[]
-    @Published var query="" {didSet{onCheckpointChanged?()}}
+    @Published var query="" {didSet{onCheckpointChanged?();if oldValue != query{scheduleFileSearch()}}}
+    @Published var fileSearchScope="Archive" {didSet{if oldValue != fileSearchScope{scheduleFileSearch()}}}
+    @Published var fileSearchResult=ExplorerFileSearch.Result()
+    @Published var fileSearching=false
+    private var fileSearchGeneration=0
+    private var fileSearchTask:DispatchWorkItem?
+    private var fileSearchCancellation:ExplorerSearchCancellation?
+    var isFileSearch:Bool{isArchive && !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
+    func scheduleFileSearch(){
+        fileSearchGeneration+=1
+        fileSearchTask?.cancel();fileSearchCancellation?.cancel()
+        fileSearchResult=ExplorerFileSearch.Result()
+        fileSearching=false
+        guard isFileSearch,let archive=archiveRoot,case .archive(let folder)=location else{return}
+        let scope=fileSearchScope=="This folder" ? folder:archive
+        let generation=fileSearchGeneration,needle=query
+        let cancellation=ExplorerSearchCancellation();fileSearchCancellation=cancellation
+        fileSearching=true
+        let task=DispatchWorkItem{[weak self] in
+            guard !cancellation.cancelled else{return}
+            let result=ExplorerFileSearch.search(archive:archive,scope:scope,query:needle,cancelled:{cancellation.cancelled})
+            DispatchQueue.main.async{[weak self] in
+                guard let self=self,self.fileSearchGeneration==generation,self.archiveRoot==archive,!cancellation.cancelled else{return}
+                self.fileSearchResult=result;self.fileSearching=false
+            }
+        }
+        fileSearchTask=task
+        DispatchQueue.global(qos:.userInitiated).asyncAfter(deadline:.now()+0.18,execute:task)
+    }
     @Published var grid=UserDefaults.standard.bool(forKey:"explorerGrid")
     @Published var sort="Name" {didSet{onCheckpointChanged?()}}
     @Published var issue:ExplorerIssue?
@@ -417,15 +519,15 @@ private final class ExplorerModel: ObservableObject {
         diskItems=[]
         guard permitted(url) else {issue=ExplorerIssue("Folder is outside the chosen archive");return}
         do {
-            let keys:Set<URLResourceKey>=[.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey,.fileSizeKey]
+            let keys:Set<URLResourceKey>=[.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey,.isAliasFileKey,.fileSizeKey]
             let urls=try FileManager.default.contentsOfDirectory(at:url,includingPropertiesForKeys:Array(keys),options:[.skipsHiddenFiles,.skipsPackageDescendants])
             var result:[ExplorerItem]=[]
             for child in urls {
-                guard let values=try? child.resourceValues(forKeys:keys), values.isSymbolicLink != true,permitted(child) else{continue}
+                guard let values=try? child.resourceValues(forKeys:keys), values.isSymbolicLink != true,values.isAliasFile != true,permitted(child) else{continue}
                 if values.isDirectory == true {
                     guard values.isPackage != true else{continue}
                     result.append(ExplorerItem(id:"disk:"+child.path,name:child.lastPathComponent,detail:"Folder",kind:.directory,url:child))
-                } else if values.isRegularFile == true && supported.contains(child.pathExtension.lowercased()){
+                } else if values.isRegularFile == true{
                     let bytes=Int64(values.fileSize ?? 0)
                     result.append(ExplorerItem(id:"disk:"+child.path,name:child.lastPathComponent,detail:child.pathExtension.uppercased()+" · "+ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file),kind:.document,url:child,bytes:bytes))
                 }
@@ -489,7 +591,7 @@ private final class ExplorerModel: ObservableObject {
                 let found=Set(archiveIndex.records.map{$0.id})
                 result=books.filter{!found.contains($0.id)}.map{b in ExplorerItem(id:"book:"+b.id,name:b.title,detail:"No matching file in selected archive",kind:.book,bookID:b.id)}
             }
-        } else if isArchive {result=diskItems}
+        } else if isArchive {result=isFileSearch ? fileSearchResult.items:diskItems}
         else {
             let folders:[ExplorerFolder]
             if location == .favorites {folders=organization.folders.filter{organization.favorites.contains($0.id)}}
@@ -504,7 +606,7 @@ private final class ExplorerModel: ObservableObject {
                 result += shown.map{b in ExplorerItem(id:"book:"+b.id,name:b.title,detail:searching ? folderPath(organization.bookFolders[b.id]) : "\(b.chapters) chapters · \(b.lessons) lessons",kind:.book,bookID:b.id)}
             }
         }
-        if searching {result=result.filter{($0.name+" "+$0.detail).localizedCaseInsensitiveContains(q)}}
+        if searching && !isFileSearch {result=result.filter{($0.name+" "+$0.detail).localizedCaseInsensitiveContains(q)}}
         return result.sorted {a,b in
             if a.isFolder != b.isFolder{return a.isFolder}
             if sort=="Size" && a.bytes != b.bytes{return a.bytes>b.bytes}
@@ -526,10 +628,11 @@ private final class ExplorerModel: ObservableObject {
         case .book:if let id=item.bookID{openBook(id)}
         case .directory:if let url=item.url,permitted(url){go(.archive(url))}
         case .document:
-            guard let url=item.url,permitted(url),supported.contains(url.pathExtension.lowercased()),
-                  let v=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey]),v.isRegularFile==true,v.isSymbolicLink != true else{return}
+            guard let url=item.url,permitted(url),
+                  let v=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isAliasFileKey,.isPackageKey]),v.isRegularFile==true,v.isSymbolicLink != true,v.isAliasFile != true else{return}
             // Open only an explicitly selected supported document, never applications or scripts.
             if url.pathExtension.lowercased()=="ibook" {openDocument(url)}
+            else if !supported.contains(url.pathExtension.lowercased()) {NSWorkspace.shared.activateFileViewerSelecting([url])}
             else if !NSWorkspace.shared.open(url){issue=ExplorerIssue("No application could open this document")}
         }
     }
@@ -743,7 +846,7 @@ private final class ExplorerModel: ObservableObject {
         guard permitted(folder) else{issue=ExplorerIssue("This file is outside the selected archive. Change Archive to browse its folder, or use Show in Finder.");return}
         go(.archive(folder))
     }
-    func refresh(){refreshBooks();if case .archive(let url)=location{loadDisk(url)};scanArchive()}
+    func refresh(){refreshBooks();if case .archive(let url)=location{loadDisk(url)};scanArchive();if isFileSearch{scheduleFileSearch()}}
     func setGrid(_ value:Bool){grid=value;UserDefaults.standard.set(value,forKey:"explorerGrid")}
 }
 
@@ -823,7 +926,7 @@ private struct ExplorerView:View {
             toolbarButton("list.bullet","List view"){model.setGrid(false)}.foregroundColor(!model.grid ? mint:.primary)
             toolbarButton("square.grid.2x2","Icon view"){model.setGrid(true)}.foregroundColor(model.grid ? mint:.primary)
             Picker("Sort",selection:$model.sort){Text("Name").tag("Name");Text("Kind").tag("Kind");Text("Size").tag("Size")}.labelsHidden().frame(width:100)
-            TextField(model.location == .knowledge ? "Titles and lesson covers":model.isArchive ? "Search this folder":"Search collections and books",text:$model.query).textFieldStyle(.roundedBorder).frame(minWidth:100,idealWidth:200,maxWidth:220)
+            TextField(model.location == .knowledge ? "Titles and lesson covers":model.isArchive ? "Search files and folders":"Search collections and books",text:$model.query).textFieldStyle(.roundedBorder).frame(minWidth:100,idealWidth:200,maxWidth:220)
         }.padding(16)
     }
     @ViewBuilder private func context(_ item:ExplorerItem)->some View {
@@ -851,7 +954,7 @@ private struct ExplorerView:View {
         VStack(spacing:9){
             Image(systemName:item.symbol).font(.system(size:38,weight:.light)).foregroundColor(item.isFolder ? mint:Color.secondary)
             Text(item.name).font(.system(size:13,weight:.medium)).lineLimit(2).multilineTextAlignment(.center)
-            Text(item.detail).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+            Text(item.detail).font(.caption2).foregroundColor(.secondary).lineLimit(model.isFileSearch ? 3:1).help(item.url?.path ?? item.detail)
         }.frame(maxWidth:.infinity,minHeight:120).padding(8)
             .background(RoundedRectangle(cornerRadius:12).fill(model.selectedID==item.id ? mint.opacity(0.14):Color.primary.opacity(0.035)))
             .contentShape(Rectangle())
@@ -865,7 +968,7 @@ private struct ExplorerView:View {
             Image(systemName:item.symbol).font(.system(size:19)).foregroundColor(item.isFolder ? mint:Color.secondary).frame(width:30)
             Text(item.name).font(.system(size:13,weight:.medium)).lineLimit(1)
             Spacer()
-            Text(item.detail).font(.caption).foregroundColor(.secondary).lineLimit(1)
+            Text(item.detail).font(.caption).foregroundColor(.secondary).lineLimit(model.isFileSearch ? 2:1).help(item.url?.path ?? item.detail)
             Image(systemName:"chevron.right").font(.caption2).foregroundColor(.secondary)
         }.padding(.horizontal,12).padding(.vertical,11)
             .background(RoundedRectangle(cornerRadius:7).fill(model.selectedID==item.id ? mint.opacity(0.14):Color.clear))
@@ -950,6 +1053,15 @@ private struct ExplorerView:View {
                         }.menuStyle(.borderlessButton).fixedSize()
                     }
                 }.padding(.horizontal,24).padding(.vertical,20)
+                if model.isFileSearch {
+                    HStack(spacing:10){
+                        Text("Search in").font(.caption).foregroundColor(.secondary)
+                        Picker("Search scope",selection:$model.fileSearchScope){Text("Entire Archive").tag("Archive");Text("This folder and subfolders").tag("This folder")}.labelsHidden().fixedSize()
+                        Spacer()
+                        if model.fileSearching{ProgressView().controlSize(.small);Text("Searching…").font(.caption).foregroundColor(.secondary)}
+                        else if !model.fileSearchResult.complete{Button("Partial results…"){model.issue=ExplorerIssue(model.fileSearchResult.issues.joined(separator:"\n"))}.font(.caption).buttonStyle(.plain)}
+                    }.padding(.horizontal,24).padding(.bottom,10)
+                }
                 if model.location == .knowledge {
                     HStack {
                         Text(model.indexing ? "Indexing archive…" : "Search titles, folder paths and lesson covers").font(.caption).foregroundColor(.secondary)
@@ -965,7 +1077,7 @@ private struct ExplorerView:View {
                     if model.location == .unplaced && !model.archiveIndex.complete {
                         Text("Incomplete scan — absence cannot be confirmed.").foregroundColor(.secondary).frame(maxWidth:.infinity)
                     }
-                    VStack(spacing:12){Image(systemName:model.query.isEmpty ? "folder":"magnifyingglass").font(.system(size:44,weight:.light)).foregroundColor(.secondary);Text(model.location == .knowledge && model.query.isEmpty ? "Search your knowledge archive":model.query.isEmpty ? "Nothing here yet":"No matching items").font(.headline);if model.inCollections && model.query.isEmpty{Button("New Folder"){model.create()}.disabled(!model.writable)}}
+                    VStack(spacing:12){Image(systemName:model.query.isEmpty ? "folder":"magnifyingglass").font(.system(size:44,weight:.light)).foregroundColor(.secondary);Text(model.isFileSearch && model.fileSearching ? "Searching files and folders…":model.isFileSearch && !model.fileSearchResult.complete ? "No matches in scanned locations":model.location == .knowledge && model.query.isEmpty ? "Search your knowledge archive":model.query.isEmpty ? "Nothing here yet":"No matching items").font(.headline);if model.inCollections && model.query.isEmpty{Button("New Folder"){model.create()}.disabled(!model.writable)}}
                         .frame(maxWidth:.infinity)
                     Spacer()
                 }else{
@@ -976,7 +1088,7 @@ private struct ExplorerView:View {
                 }
                 Divider()
                 HStack{
-                    Text(model.location == .knowledge ? "\(model.items.count) of \(model.knowledgeMatches.total) matches":"\(model.items.count) items").font(.caption).foregroundColor(.secondary)
+                    Text(model.isFileSearch ? (model.fileSearching ? "Searching descendants…" : "\(model.items.count) of \(model.fileSearchResult.total) matches"+(model.fileSearchResult.complete ? "" : " · partial")) : model.location == .knowledge ? "\(model.items.count) of \(model.knowledgeMatches.total) matches":"\(model.items.count) items").font(.caption).foregroundColor(.secondary)
                     Spacer()
                     if let item=selected{Text(item.name).font(.caption).lineLimit(1);Button("Open"){model.open(item)}.keyboardShortcut(.defaultAction)}
                     if model.isArchive{Text("Original files protected").font(.caption).foregroundColor(.secondary)}
@@ -1189,4 +1301,37 @@ func integratedWorkspaceSelfTest(seed:URL)throws{
     guard opened==saved.tabs.map({URL(fileURLWithPath:$0.path)}),restored.activeURL==first.url else{throw ExplorerIssue("Workspace tab restore incorrect")}
     restored.hide()
     print("PASS: integrated native workspace, two document tabs, Files return, live WebKit retention, optional separate window and checkpoint restore")
+}
+
+
+func recursiveFileSearchSelfTest()throws{
+    let fm=FileManager.default,base=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true).resolvingSymlinksInPath()
+    let outside=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true).resolvingSymlinksInPath()
+    try fm.createDirectory(at:base,withIntermediateDirectories:true)
+    try fm.createDirectory(at:outside,withIntermediateDirectories:true)
+    defer{try? fm.removeItem(at:base);try? fm.removeItem(at:outside)}
+    let nested=base.appendingPathComponent("Engineering/Signals/Café",isDirectory:true)
+    let sibling=base.appendingPathComponent("Mathematics",isDirectory:true)
+    try fm.createDirectory(at:nested,withIntermediateDirectories:true)
+    try fm.createDirectory(at:sibling,withIntermediateDirectories:true)
+    let leaf=nested.appendingPathComponent("Laplace.notes")
+    try Data("opaque file".utf8).write(to:leaf)
+    try Data("PDF".utf8).write(to:sibling.appendingPathComponent("Laplace.pdf"))
+    try Data("Hidden".utf8).write(to:nested.appendingPathComponent(".Laplace"))
+    try Data("Outside".utf8).write(to:outside.appendingPathComponent("Laplace.txt"))
+    try fm.createSymbolicLink(at:base.appendingPathComponent("External"),withDestinationURL:outside)
+    let package=base.appendingPathComponent("Hidden.app",isDirectory:true)
+    try fm.createDirectory(at:package,withIntermediateDirectories:true)
+    try Data("Package".utf8).write(to:package.appendingPathComponent("Laplace.txt"))
+    let all=ExplorerFileSearch.search(archive:base,scope:base,query:"laplace")
+    guard all.complete,all.total==2,all.items.contains(where:{$0.url==leaf && $0.detail.contains("Engineering / Signals / Café")}) else{throw ExplorerIssue("Archive-wide file search missed nested or unfamiliar file type")}
+    let local=ExplorerFileSearch.search(archive:base,scope:base.appendingPathComponent("Engineering"),query:"laplace")
+    guard local.complete,local.total==1,local.items.first?.url==leaf else{throw ExplorerIssue("Current subtree search failed")}
+    let folder=ExplorerFileSearch.search(archive:base,scope:base,query:"cafe")
+    guard folder.items.contains(where:{$0.isFolder && $0.url==nested}) else{throw ExplorerIssue("Nested folder search failed")}
+    let capped=ExplorerFileSearch.search(archive:base,scope:base,query:"laplace",maxVisited:1)
+    guard !capped.complete,!capped.issues.isEmpty else{throw ExplorerIssue("Incomplete search not reported")}
+    let forbidden=ExplorerFileSearch.search(archive:base,scope:outside,query:"laplace")
+    guard !forbidden.complete,forbidden.items.isEmpty else{throw ExplorerIssue("Search escaped archive")}
+    print("PASS: recursive physical file search, all regular file types, nested folders, archive and subtree scopes, path display, partial scan reporting and link/package exclusions")
 }
