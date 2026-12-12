@@ -17,6 +17,7 @@ final class ArchiveExplorer {
     private final ArrayList<String> parents=new ArrayList<>();
     private final ArrayList<String> parentNames=new ArrayList<>();
     private final Map<String,Entry> visible=new HashMap<>();
+    private final Map<String,ArchiveIndex.Record> libraryRecords=new HashMap<>();
     private static final String DIR=DocumentsContract.Document.MIME_TYPE_DIR;
     private static final String[] COLS={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_FLAGS};
     private static final class Entry {
@@ -36,11 +37,11 @@ final class ArchiveExplorer {
         for(UriPermission p:resolver.getPersistedUriPermissions())if(p.getUri().equals(uri)&&p.isReadPermission()){granted=true;break;}
         if(!granted)throw new IOException("Folder permission unavailable");
         if(remember&&!preferences.edit().putString("tree",uri.toString()).commit())throw new IOException("Could not remember folder");
-        tree=uri;parents.clear();parentNames.clear();parents.add(id);parentNames.add("");visible.clear();
+        tree=uri;parents.clear();parentNames.clear();parents.add(id);parentNames.add("");visible.clear();libraryRecords.clear();
     }
     synchronized void forget(){
         // Do not revoke grants belonging to other application features.
-        tree=null;parents.clear();parentNames.clear();visible.clear();preferences.edit().remove("tree").apply();
+        tree=null;parents.clear();parentNames.clear();visible.clear();libraryRecords.clear();preferences.edit().remove("tree").apply();
     }
     private String current()throws IOException{if(tree==null||parents.isEmpty())throw new IOException("Choose your archive first");return parents.get(parents.size()-1);}
     private Uri uri(String id){return DocumentsContract.buildDocumentUriUsingTree(tree,id);}
@@ -78,6 +79,27 @@ final class ArchiveExplorer {
     }
     private Entry item(String token)throws IOException{
         Entry e=visible.get(token);if(e==null)throw new IOException("Refresh this folder first");return e;
+    }
+    synchronized JSONObject discoverLibrary()throws Exception{
+        if(tree==null){libraryRecords.clear();return new JSONObject().put("selected",false).put("complete",true).put("files",new JSONArray());}
+        ArchiveIndex.Result scan=ArchiveIndex.scan(resolver,tree);
+        Map<String,ArchiveIndex.Record> next=new HashMap<>();JSONArray files=new JSONArray();
+        for(ArchiveIndex.Record b:scan.records){
+            String token=DocumentRevision.hash((b.documentId+"\n"+b.bookId).getBytes(StandardCharsets.UTF_8));
+            next.put(token,b);
+            files.put(new JSONObject().put("id",b.bookId).put("title",b.title).put("path",b.path).put("search",b.search).put("token",token));
+        }
+        libraryRecords.clear();libraryRecords.putAll(next);
+        return new JSONObject().put("selected",true).put("complete",scan.complete).put("files",files);
+    }
+    synchronized Uri openLibrary(String token)throws Exception{
+        ArchiveIndex.Record b=libraryRecords.get(token);
+        if(tree==null||b==null)throw new IOException("Local library changed; refresh");
+        Uri selected=uri(b.documentId);
+        InputStream in=resolver.openInputStream(selected);if(in==null)throw new IOException("Document unavailable; refresh");
+        JSONObject doc=validateDocument(new String(GitHubSync.read(in,GitHubSync.MAX_LIBRARY),StandardCharsets.UTF_8));
+        if(!b.bookId.equals(doc.getString("id")))throw new IOException("Document identity changed; refresh Library");
+        return selected;
     }
     synchronized JSONObject index(String mode)throws Exception{
         if(tree==null)throw new IOException("Choose an archive first");

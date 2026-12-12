@@ -159,6 +159,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     let index: URL
     weak var web: WKWebView?
     var onBrowse: (() -> Void)?
+    var onOpenLocal: ((URL)->Void)?
+    var localDiscoveryBusy=false
+    var localDiscoveryRoot:URL?
+    var localRecords:[String:ArchiveBookRecord]=[:]
     var enabled: Bool
     var snapshot: [String: Any]?
     var checked: Int?
@@ -299,6 +303,58 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             }
         }
     }
+    func discoverLocal(_ finish:@escaping(Result<Any,Error>)->Void){
+        guard !localDiscoveryBusy else{finish(.failure(problem("Archive scan already in progress")));return}
+        guard let archive=ManagedArchive.selectedRoot() else{
+            localRecords=[:];localDiscoveryRoot=nil
+            finish(.success(["selected":false,"complete":true,"files":[]] as [String:Any]));return
+        }
+        localDiscoveryBusy=true
+        DispatchQueue.global(qos:.utility).async { [weak self] in
+            let index=ArchiveIndex.scan(root:archive)
+            var records:[String:ArchiveBookRecord]=[:],files:[[String:Any]]=[]
+            var complete=index.complete,metadataBytes=0
+            for record in index.records.prefix(3000){
+                do{
+                    let document=try IBookDocument(url:record.url)
+                    guard document.id==record.id else{complete=false;continue}
+                    var search=document.title
+                    let chapters=document.book["chapters"] as? [[String:Any]] ?? []
+                    for chapter in chapters{
+                        if search.utf8.count>=8192{break}
+                        search+=" "+(chapter["title"] as? String ?? "")
+                        for lesson in chapter["lessons"] as? [[String:Any]] ?? []{
+                            if search.utf8.count>=8192{break}
+                            search+=" "+(lesson["title"] as? String ?? "")
+                        }
+                    }
+                    search=String(search.prefix(8192))
+                    metadataBytes+=record.relativePath.utf8.count+search.utf8.count+document.title.utf8.count+256
+                    if metadataBytes>4*1024*1024{complete=false;break}
+                    let token=try ArchiveIndex.digest(["path":record.relativePath,"id":record.id])
+                    records[token]=record
+                    files.append(["id":record.id,"title":document.title,"path":record.relativePath,"token":token,"search":search])
+                }catch{complete=false}
+            }
+            if index.records.count>3000{complete=false}
+            DispatchQueue.main.async{
+                guard let self=self else{finish(.failure(problem("Window closed")));return}
+                self.localDiscoveryBusy=false
+                guard ManagedArchive.selectedRoot()==archive else{finish(.failure(problem("Archive changed; refresh")));return}
+                self.localDiscoveryRoot=archive;self.localRecords=records
+                finish(.success(["selected":true,"complete":complete,"files":files] as [String:Any]))
+            }
+        }
+    }
+    func openLocal(_ token:String)throws{
+        guard let root=ManagedArchive.selectedRoot(),root==localDiscoveryRoot,let record=localRecords[token] else{throw problem("Local library changed; refresh")}
+        let url=record.url
+        guard url.resolvingSymlinksInPath().standardizedFileURL==url,
+              Array(url.pathComponents.prefix(root.pathComponents.count))==root.pathComponents else{throw problem("Document moved; refresh Library")}
+        let doc=try IBookDocument(url:url)
+        guard doc.id==record.id else{throw problem("Document identity changed; refresh Library")}
+        onOpenLocal?(url)
+    }
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
@@ -333,6 +389,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 let data = try Data(contentsOf: file("previous.json"))
                 guard data.count <= maxState else { throw problem("Backup is too large") }
                 finish(.success(String(decoding: data, as: UTF8.self)))
+            case "libraryDiscover": discoverLocal(finish)
+            case "libraryOpen":
+                guard let token=args["token"] as? String else{throw problem("Missing book selection")}
+                try openLocal(token);finish(.success(true))
             case "browser":
                 onBrowse?()
                 finish(.success(true))
@@ -448,6 +508,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             web.uiDelegate = self
             bridge.web = web
             bridge.onBrowse = { [weak self] in self?.showExplorer() }
+            bridge.onOpenLocal = { [weak self] url in self?.openDocument(url) }
             window = makeReaderWindow()
             window.title = "iBook"
             window.collectionBehavior.insert(.fullScreenPrimary)
@@ -480,7 +541,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        web?.evaluateJavaScript("window.folioForeground && window.folioForeground()", completionHandler: nil)
+        web?.evaluateJavaScript("window.folioForeground && window.folioForeground(); typeof refreshUnifiedLibrary==='function' && refreshUnifiedLibrary()", completionHandler: nil)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

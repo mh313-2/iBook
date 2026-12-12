@@ -45,6 +45,8 @@ PY
 python3 macos/polish.py "$app/Resources/index.html"
 python3 macos/interactions.py "$app/Resources/index.html"
 python3 macos/document_reader.py "$app/Resources/index.html" "$app/Resources/document.html"
+node shared/unified-library-test.js
+python3 shared/unified-library.py "$app/Resources/index.html"
 python3 - "$app/Resources/index.html" "$tmp/interface.js" <<'PY'
 import sys
 from pathlib import Path
@@ -111,8 +113,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ibook</string></array></dict>
 </dict></array>
-<key>CFBundleShortVersionString</key><string>1.8.0</string>
-<key>CFBundleVersion</key><string>16</string>
+<key>CFBundleShortVersionString</key><string>1.9.0</string>
+<key>CFBundleVersion</key><string>17</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>

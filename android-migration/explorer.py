@@ -17,6 +17,8 @@ edit(java/"MainActivity.java",[
 ('case "getBackup": return GitHubSync.readFile(backup,GitHubSync.MAX_STATE);', '''case "getBackup": return GitHubSync.readFile(backup,GitHubSync.MAX_STATE);
         case "archiveChoose": runOnUiThread(()->chooseArchive());return true;
         case "archiveList": return archive.list();
+        case "libraryDiscover": return archive.discoverLibrary();
+        case "libraryOpen": {Uri selected=archive.openLibrary(args.getString("token"));runOnUiThread(()->startActivity(new Intent(this,DocumentActivity.class).setData(selected)));return true;}
         case "archiveIndex": return archive.index(args.getString("mode"));
         case "archiveEnter": return archive.enter(args.getString("token"));
         case "archiveUp": return archive.up();
@@ -299,5 +301,5 @@ async function archiveImport(item){
 }
 function exportBackup(){""")
 ])
-edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 15; versionName '1.7.0'")])
+edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 16; versionName '1.8.0'")])
 print("Android SAF Explorer overlay applied")
