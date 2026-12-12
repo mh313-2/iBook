@@ -11,6 +11,12 @@ Testing builds are distributed through [GitHub Releases](https://github.com/mh31
 
 Both clients cache the shared library offline. Mac sync runs at launch and while the app is active, not while the app is closed. History, settings and tabs are local to each device. The Mac client supports the public library on main only; private repository tokens are not supported in this build.
 
+## Mac recovery and shortcuts
+
+Version 0.9 adds File → Export Recovery Backup (last saved state JSON), File → Show Local Data in Finder, and a separate automatic `library-checkpoint.json` containing the previous valid state when library content changes. Recovery files are local and may contain private reading history; no automatic upload or automatic restore is performed. The existing explicit backup remains separate.
+
+Use Command-1 through Command-4 for Library, Search, Continue and AI Studio, Command-K for quick switcher, Command-comma for Settings, Command-backslash for sidebar, and Control-Command-F for full screen. Native build self-tests use a temporary directory, not the user's real library.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.

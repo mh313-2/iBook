@@ -48,6 +48,51 @@ private func validate(_ library: [String: Any]) throws {
     }
 }
 
+// A separate checkpoint preserves the previous valid library when its content
+// changes. Navigation-only saves do not rotate it, and explicit backups are untouched.
+private func checkedState(_ data: Data) throws -> [String: Any] {
+    guard data.count <= maxState, let lib = try object(data)["lib"] as? [String: Any] else {
+        throw problem("Invalid local state")
+    }
+    try validate(lib)
+    return lib
+}
+private func persistState(_ data: Data, in root: URL) throws {
+    let next = try checkedState(data)
+    let state = root.appendingPathComponent("state.json")
+    let checkpoint = root.appendingPathComponent("library-checkpoint.json")
+    if let old = try? Data(contentsOf: state), let prior = try? checkedState(old),
+       try encode(prior) != encode(next) {
+        // If the checkpoint cannot be saved, do not overwrite the existing state.
+        try old.write(to: checkpoint, options: .atomic)
+    }
+    try data.write(to: state, options: .atomic)
+}
+private func selfTest(seed: URL) throws {
+    let library = try object(Data(contentsOf: seed))
+    try validate(library)
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("ibook-self-test-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = try encode(["lib":library,"theme":"dark"])
+    let navigationOnly = try encode(["lib":library,"theme":"light"])
+    try persistState(original, in: root)
+    try persistState(navigationOnly, in: root)
+    let checkpoint = root.appendingPathComponent("library-checkpoint.json")
+    guard !FileManager.default.fileExists(atPath: checkpoint.path) else { throw problem("Navigation unexpectedly rotated checkpoint") }
+    var changed = library
+    guard var books = changed["books"] as? [[String: Any]], !books.isEmpty else { throw problem("Test library is empty") }
+    books[0]["title"] = "iBook test changed title"
+    changed["books"] = books
+    let changedState = try encode(["lib":changed,"theme":"light"])
+    try persistState(changedState, in: root)
+    guard try Data(contentsOf: checkpoint) == navigationOnly else { throw problem("Checkpoint mismatch") }
+    var rejected = false
+    do { try persistState(Data("invalid".utf8), in: root) } catch { rejected = true }
+    guard rejected, try Data(contentsOf: root.appendingPathComponent("state.json")) == changedState else { throw problem("Invalid save altered valid state") }
+    print("PASS: bundled library, navigation save, library checkpoint, invalid save rejection")
+}
+
 final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     let root: URL
     let index: URL
@@ -82,10 +127,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     func file(_ name: String) -> URL { root.appendingPathComponent(name) }
     func stateData(_ raw: String) throws -> Data {
         let data = Data(raw.utf8)
-        guard data.count <= maxState, let lib = try object(data)["lib"] as? [String: Any] else {
-            throw problem("Invalid local state")
-        }
-        try validate(lib)
+        _ = try checkedState(data)
         return data
     }
     func load() throws -> String {
@@ -175,7 +217,12 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             case "load": finish(.success(try load()))
             case "save", "backup":
                 guard let raw = args["raw"] as? String else { throw problem("Missing state") }
-                try stateData(raw).write(to: file(method == "save" ? "state.json" : "previous.json"), options: .atomic)
+                let data = try stateData(raw)
+                if method == "save" {
+                    try persistState(data, in: root)
+                } else {
+                    try data.write(to: file("previous.json"), options: .atomic)
+                }
                 finish(.success(true))
             case "getBackup":
                 let data = try Data(contentsOf: file("previous.json"))
@@ -202,7 +249,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 finish(.success(true))
             case "sync": refresh(finish)
             case "theme":
-                web?.window?.appearance = NSAppearance(named: (args["dark"] as? Bool == true) ? .darkAqua : .aqua)
+                let dark = args["dark"] as? Bool == true
+                web?.window?.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                web?.underPageBackgroundColor = dark ? .black : .white
+                web?.window?.backgroundColor = dark ? .black : .white
                 finish(.success(true))
             case "export":
                 guard let raw = args["raw"] as? String, raw.utf8.count <= maxLibrary + 1024 * 1024 else {
@@ -224,6 +274,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     var window: NSWindow!
     var web: WKWebView!
     var bridge: Bridge!
+    var lastWebRecovery: Date?
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
             guard let index = Bundle.main.url(forResource: "index", withExtension: "html") else {
@@ -254,6 +305,12 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1050, height: 800),
                               styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
             window.title = "iBook"
+            window.collectionBehavior.insert(.fullScreenPrimary)
+            let saved = try? object(Data(contentsOf: bridge.file("state.json")))
+            let dark = saved?["theme"] as? String != "light"
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.backgroundColor = dark ? .black : .white
+            web.underPageBackgroundColor = dark ? .black : .white
             window.minSize = NSSize(width: 460, height: 460)
             window.contentView = web
             window.center()
@@ -293,6 +350,43 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         panel.canChooseFiles = true
         panel.beginSheetModal(for: window) { result in completionHandler(result == .OK ? panel.urls : nil) }
     }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // Avoid a crash/reload loop; this never changes the stored library.
+        if let last = lastWebRecovery, Date().timeIntervalSince(last) < 30 {
+            let alert = NSAlert()
+            alert.messageText = "The reader stopped unexpectedly"
+            alert.informativeText = "Your last saved library remains on this Mac. Close and reopen iBook to try again."
+            alert.beginSheetModal(for: window, completionHandler: nil)
+            return
+        }
+        lastWebRecovery = Date()
+        webView.loadFileURL(bridge.index, allowingReadAccessTo: bridge.index.deletingLastPathComponent())
+    }
+    @objc func exportRecovery() {
+        do {
+            let data = try Data(contentsOf: bridge.file("state.json"))
+            _ = try checkedState(data)
+            let panel = NSSavePanel()
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+            panel.nameFieldStringValue = "iBook-recovery-\(formatter.string(from: Date())).json"
+            panel.message = "Exports the last saved local library, settings, reading history and tabs, if present. Keep this file private."
+            panel.beginSheetModal(for: window) { result in
+                guard result == .OK, let url = panel.url else { return }
+                do { try data.write(to: url, options: .atomic) }
+                catch { NSAlert(error: error).beginSheetModal(for: self.window, completionHandler: nil) }
+            }
+        } catch { NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil) }
+    }
+    @objc func showLocalData() {
+        NSWorkspace.shared.open(bridge.root)
+    }
+    @objc func librarySection() { command("library") }
+    @objc func continueSection() { command("resume") }
+    @objc func studioSection() { command("ai") }
+    @objc func sidebarSection() { command("sidebar") }
+    @objc func settingsSection() { command("settings") }
     @objc func back() { command("back") }
     @objc func palette() { command("palette") }
     @objc func newTab() { command("new") }
@@ -306,8 +400,19 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         let bar = NSMenu()
         let appItem = NSMenuItem(); bar.addItem(appItem)
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About iBook", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let settingsItem = appMenu.addItem(withTitle: "Settings…", action: #selector(settingsSection), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit iBook", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
+        let fileItem = NSMenuItem(); bar.addItem(fileItem)
+        let fileMenu = NSMenu(title: "File")
+        let export = fileMenu.addItem(withTitle: "Export Recovery Backup…", action: #selector(exportRecovery), keyEquivalent: "")
+        export.target = self
+        let dataItem = fileMenu.addItem(withTitle: "Show Local Data in Finder", action: #selector(showLocalData), keyEquivalent: "")
+        dataItem.target = self
+        fileItem.submenu = fileMenu
         let editItem = NSMenuItem(); bar.addItem(editItem)
         let edit = NSMenu(title: "Edit")
         for (title, action, key) in [("Cut","cut:","x"),("Copy","copy:","c"),("Paste","paste:","v"),("Select All","selectAll:","a")] {
@@ -316,7 +421,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         editItem.submenu = edit
         let navigateItem = NSMenuItem(); bar.addItem(navigateItem)
         let nav = NSMenu(title: "Navigate")
-        for (title, action, key) in [("Back",#selector(back),"["),("New Tab",#selector(newTab),"t"),
+        for (title, action, key) in [("Library",#selector(librarySection),"1"),("Search",#selector(search),"2"),
+                                     ("Continue",#selector(continueSection),"3"),("AI Studio",#selector(studioSection),"4"),
+                                     ("Back",#selector(back),"["),("New Tab",#selector(newTab),"t"),
                                      ("Show Tabs",#selector(tabs),"l"),("Search Library",#selector(search),"f"),
                                      ("Quick Switcher",#selector(palette),"k"),
                                      ("Sync Library",#selector(sync),"r")] {
@@ -324,7 +431,31 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             item.target = self
         }
         navigateItem.submenu = nav
+        let viewItem = NSMenuItem(); bar.addItem(viewItem)
+        let viewMenu = NSMenu(title: "View")
+        let sidebar = viewMenu.addItem(withTitle: "Toggle Sidebar", action: #selector(sidebarSection), keyEquivalent: "\\")
+        sidebar.target = self
+        let fullscreen = viewMenu.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullscreen.keyEquivalentModifierMask = [.command,.control]
+        viewItem.submenu = viewMenu
+        let windowItem = NSMenuItem(); bar.addItem(windowItem)
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        windowItem.submenu = windowMenu
+        NSApp.windowsMenu = windowMenu
         NSApp.mainMenu = bar
+    }
+}
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
+    do {
+        try selfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
+        exit(1)
     }
 }
 let app = NSApplication.shared

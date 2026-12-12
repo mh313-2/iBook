@@ -55,6 +55,16 @@ class Scripts(HTMLParser):
 s=Scripts(); s.feed(Path(sys.argv[1]).read_text()); Path(sys.argv[2]).write_text("\n".join(s.parts))
 PY
 node --check "$tmp/interface.js"
+# Generate a native icon from the original vector artwork.
+xcrun swift macos/icon.swift "$tmp/icon.png"
+mkdir "$tmp/iBook.iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" "$tmp/icon.png" --out "$tmp/iBook.iconset/icon_${size}x${size}.png" >/dev/null
+  double=$((size * 2))
+  sips -z "$double" "$double" "$tmp/icon.png" --out "$tmp/iBook.iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$tmp/iBook.iconset" -o "$app/Resources/iBook.icns"
+test -s "$app/Resources/iBook.icns"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -64,8 +74,9 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>iBook</string>
 <key>CFBundleDisplayName</key><string>iBook</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.8.0</string>
-<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleIconFile</key><string>iBook.icns</string>
+<key>CFBundleShortVersionString</key><string>0.9.0</string>
+<key>CFBundleVersion</key><string>4</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -81,5 +92,6 @@ lipo -create "$tmp/ibook-arm64" "$tmp/ibook-x86_64" -output "$app/MacOS/iBook"
 lipo "$app/MacOS/iBook" -verify_arch arm64 x86_64
 codesign --force --sign - dist/iBook.app
 codesign --verify --deep --strict dist/iBook.app
+"$app/MacOS/iBook" --self-test "$app/Resources/library.json"
 ditto -c -k --keepParent dist/iBook.app dist/iBook-macOS-universal.zip
 shasum -a 256 dist/iBook-macOS-universal.zip > dist/iBook-macOS-universal.zip.sha256
