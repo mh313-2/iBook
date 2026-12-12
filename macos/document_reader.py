@@ -94,7 +94,7 @@ replace("['Sync library','sync'],", "")
 replace("if(tab==='ai')ai(content);", "")
 replace("function setTab(t){", "function setTab(t){if(t==='ai')return;")
 replace("function desktopNavigate(action){", "function desktopNavigate(action){if(action==='ai'||action==='sync')return;")
-replace("top.insertBefore(quick,top.querySelector('.header-new-tab'));top.insertBefore(sync,quick);refreshDesktopSync();", "top.insertBefore(quick,top.querySelector('.header-new-tab'));const local=el('span','desktop-sync','Local document');local.id='documentRevisionLabel';top.insertBefore(local,quick);showDocumentRevisionStatus();")
+replace("top.insertBefore(quick,top.querySelector('.header-new-tab'));top.insertBefore(sync,quick);refreshDesktopSync();", "top.insertBefore(quick,top.querySelector('.header-new-tab'));const local=el('span','desktop-sync','Local document');local.id='documentRevisionLabel';top.insertBefore(local,quick);const upgrade=btn('Flexible iBook…',()=>window.webkit.messageHandlers.upgradeFlexible.postMessage('{}').catch(e=>notice(e.message)),'secondary');upgrade.title='Enable nested folders in this local file';top.insertBefore(upgrade,quick);showDocumentRevisionStatus();")
 # No new capabilities for lesson frames. Revision checks run only in the trusted
 # main interface. Reuse the existing stable-ID navigation and frame model.
 replace("function renderDesktopChrome(){", """let documentChecking=false,documentPending=false,documentUpdateError='';

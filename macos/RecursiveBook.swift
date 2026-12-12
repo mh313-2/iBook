@@ -209,6 +209,36 @@ final class RecursiveDocumentWindow:NSWindowController,WKNavigationDelegate,WKUI
         panel.beginSheetModal(for:window){result in completionHandler(result == .OK ? panel.urls:nil)}
     }
 }
+// Upgrade only an explicitly chosen, unlinked local file; retain exact bytes.
+func upgradeLegacyFile(url:URL,backupRoot:URL,expected:Data)throws->RecursiveBook{
+    let original=try IBookDocument(data:expected)
+    let converted=try RecursiveBook.fromLegacy(original.book),replacement=try converted.data()
+    var failure:Error?,coordinationError:NSError?
+    NSFileCoordinator(filePresenter:nil).coordinate(writingItemAt:url,options:.forReplacing,error:&coordinationError){target in
+        do{
+            guard target.standardizedFileURL==url.standardizedFileURL,
+                  target.resolvingSymlinksInPath().standardizedFileURL==url.standardizedFileURL else{throw ExplorerIssue("Document moved; reopen it")}
+            let v=try target.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isAliasFileKey,.fileSizeKey])
+            guard v.isRegularFile==true,v.isSymbolicLink != true,v.isAliasFile != true,(v.fileSize ?? Int.max)<=IBookDocument.maxBytes else{throw ExplorerIssue("Document unavailable")}
+            guard try Data(contentsOf:target)==expected else{throw ExplorerIssue("Document changed; repeat the upgrade")}
+            try FileManager.default.createDirectory(at:backupRoot,withIntermediateDirectories:true)
+            let backup=backupRoot.appendingPathComponent(original.id+"-legacy-"+UUID().uuidString+".ibook")
+            try expected.write(to:backup,options:.withoutOverwriting)
+            guard try Data(contentsOf:backup)==expected,try Data(contentsOf:target)==expected else{throw ExplorerIssue("Upgrade backup verification failed")}
+            try replacement.write(to:target,options:.atomic)
+        }catch{failure=error}
+    }
+    if let error=coordinationError{throw error};if let error=failure{throw error};return converted
+}
+final class LegacyUpgradeBridge:NSObject,WKScriptMessageHandlerWithReply{
+    var action:(()->Void)?
+    func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,replyHandler:@escaping(Any?,String?)->Void){
+        guard message.name=="upgradeFlexible",message.frameInfo.isMainFrame,message.frameInfo.request.url?.absoluteString=="about:blank" else{replyHandler(nil,"Invalid upgrade request");return}
+        replyHandler(["ok":true],nil)
+        DispatchQueue.main.async{[weak self] in self?.action?()}
+    }
+}
+
 func recursiveSelfTest(seed:URL)throws{
     let fm=FileManager.default,base=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true).resolvingSymlinksInPath()
     try fm.createDirectory(at:base,withIntermediateDirectories:true);defer{try? fm.removeItem(at:base)}
@@ -236,6 +266,12 @@ func recursiveSelfTest(seed:URL)throws{
     if let book=(lib?["books"] as? [[String:Any]])?.first{
         let converted=try RecursiveBook.fromLegacy(book)
         guard converted.id==book["id"] as? String else{throw ExplorerIssue("Legacy conversion lost ID")}
+        let old=try IBookDocument(book:book),legacyURL=base.appendingPathComponent("Legacy.ibook")
+        try old.writeNew(to:legacyURL);let raw=try Data(contentsOf:legacyURL)
+        let upgraded=try upgradeLegacyFile(url:legacyURL,backupRoot:base.appendingPathComponent("upgrade-backups"),expected:raw)
+        guard upgraded.id==old.id,try ArchiveDocument(url:legacyURL).version==2,try upgraded.data()==converted.data() else{throw ExplorerIssue("Upgrade failed")}
+        let copies=try fm.contentsOfDirectory(at:base.appendingPathComponent("upgrade-backups"),includingPropertiesForKeys:nil)
+        guard copies.count==1,try Data(contentsOf:copies[0])==raw else{throw ExplorerIssue("Upgrade backup missing")}
     }
     print("PASS: recursive depth, standalone HTML, archive discovery, lossless legacy mapping, duplicate rejection, atomic revision save and recovery copy")
 }

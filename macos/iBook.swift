@@ -160,6 +160,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     weak var web: WKWebView?
     var onBrowse: (() -> Void)?
     var onOpenLocal: ((URL)->Void)?
+    var onCreateFlexible: ((String?)throws->Void)?
     var localDiscoveryBusy=false
     var localDiscoveryRoot:URL?
     var localRecords:[String:ArchiveBookRecord]=[:]
@@ -413,6 +414,8 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 let data = try Data(contentsOf: file("previous.json"))
                 guard data.count <= maxState else { throw problem("Backup is too large") }
                 finish(.success(String(decoding: data, as: UTF8.self)))
+            case "createFlexible":
+                try onCreateFlexible?(args["bookId"] as? String);finish(.success(true))
             case "libraryDiscover": discoverLocal(finish)
             case "libraryOpen":
                 guard let token=args["token"] as? String else{throw problem("Missing book selection")}
@@ -534,6 +537,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             bridge.web = web
             bridge.onBrowse = { [weak self] in self?.showExplorer() }
             bridge.onOpenLocal = { [weak self] url in self?.openDocument(url) }
+            bridge.onCreateFlexible = { [weak self] id in try self?.createFlexibleFile(bookId:id) }
             window = makeReaderWindow()
             window.title = "iBook"
             window.collectionBehavior.insert(.fullScreenPrimary)
@@ -674,9 +678,56 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             controller.onClose={ [weak self] in
                 DispatchQueue.main.async {self?.documentWindows.removeValue(forKey:key)}
             }
+            controller.onUpgrade={ [weak self] in self?.upgradeFlexibleFile(key) }
             documentWindows[key]=controller
             controller.showWindow(nil)
             controller.window?.makeKeyAndOrderFront(nil)
+        }catch{NSAlert(error:error).runModal()}
+    }
+    func createFlexibleFile(bookId:String?)throws{
+        let document:RecursiveBook
+        if let id=bookId{
+            let state=try object(Data(contentsOf:bridge.file("state.json")))
+            guard let lib=state["lib"] as? [String:Any],let books=lib["books"] as? [[String:Any]],let book=books.first(where:{$0["id"] as? String==id}) else{throw problem("App book unavailable; refresh first")}
+            document=try RecursiveBook.fromLegacy(book)
+        }else{
+            let title=NSAlert();title.messageText="New flexible iBook"
+            title.informativeText="Create a real document with folders and HTML lessons at any depth."
+            let field=NSTextField(frame:NSRect(x:0,y:0,width:320,height:26));field.placeholderString="Title";title.accessoryView=field;title.window.initialFirstResponder=field
+            title.addButton(withTitle:"Continue");title.addButton(withTitle:"Cancel")
+            guard title.runModal()==.alertFirstButtonReturn else{return}
+            document=try RecursiveBook.create(title:field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines))
+        }
+        let panel=NSSavePanel();panel.allowedContentTypes=[UTType(filenameExtension:"ibook") ?? .data]
+        panel.nameFieldStringValue=IBookDocument.proposedName(document.title)
+        panel.directoryURL=ManagedArchive.selectedRoot()
+        panel.message=bookId==nil ? "Save a new flexible iBook file.":"Save a flexible local copy; the shared app copy remains unchanged. Do not overwrite an existing file."
+        guard panel.runModal()==.OK,let url=panel.url else{return}
+        guard url.pathExtension.lowercased()=="ibook" else{throw problem("Use the .ibook extension")}
+        try document.data().write(to:url,options:.withoutOverwriting)
+        openDocument(url);web.evaluateJavaScript("window.folioLibraryForeground && window.folioLibraryForeground()",completionHandler:nil)
+    }
+    @objc func newFlexibleFile(){
+        do{try createFlexibleFile(bookId:nil)}catch{NSAlert(error:error).runModal()}
+    }
+    @objc func upgradeCurrentFile(){
+        guard let key=NSApp.keyWindow,let pair=documentWindows.first(where:{$0.value.window===key}) else{
+            let alert=NSAlert();alert.messageText="Open a local legacy iBook first";alert.informativeText="For an app-library book, use its menu to Save flexible local copy.";alert.runModal();return
+        }
+        upgradeFlexibleFile(pair.key)
+    }
+    func upgradeFlexibleFile(_ url:URL){
+        do{
+            let raw=try Data(contentsOf:url),old=try IBookDocument(data:raw)
+            let manager=ManagedArchive(dataRoot:bridge.root)
+            guard !(try manager.registry().roots.values.contains(where:{$0[old.id] != nil})) else{throw problem("Unlink this book in Explorer before upgrading, or keep it linked and save a flexible local copy instead.")}
+            let alert=NSAlert();alert.messageText="Enable flexible nesting?"
+            alert.informativeText="Save or cancel any unfinished edits first. This converts the actual local file to version 2, retaining all lesson HTML, stable identities and a recovery copy. Older Android builds cannot open version 2. GitHub synchronization is not yet supported for this format."
+            alert.addButton(withTitle:"Upgrade and Open");alert.addButton(withTitle:"Cancel")
+            guard alert.runModal()==.alertFirstButtonReturn else{return}
+            _=try upgradeLegacyFile(url:url,backupRoot:bridge.root.appendingPathComponent("document-edit-backups"),expected:raw)
+            if let prior=documentWindows.removeValue(forKey:url){prior.onClose=nil;prior.close()}
+            openDocument(url);web.evaluateJavaScript("window.folioLibraryForeground && window.folioLibraryForeground()",completionHandler:nil)
         }catch{NSAlert(error:error).runModal()}
     }
     @objc func openBookDocument() {
@@ -748,6 +799,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         let fileMenu = NSMenu(title: "File")
         let open = fileMenu.addItem(withTitle: "Open iBook Document…", action: #selector(openBookDocument), keyEquivalent: "o")
         open.target = self
+        let flexible=fileMenu.addItem(withTitle:"New Flexible iBook…",action:#selector(newFlexibleFile),keyEquivalent:"")
+        flexible.target=self
+        let upgrade=fileMenu.addItem(withTitle:"Enable Flexible Nesting…",action:#selector(upgradeCurrentFile),keyEquivalent:"")
+        upgrade.target=self
         let browser = fileMenu.addItem(withTitle: "Explorer", action: #selector(showExplorer), keyEquivalent: "l")
         browser.keyEquivalentModifierMask = [.command,.shift]
         browser.target = self

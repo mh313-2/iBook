@@ -260,6 +260,8 @@ func documentEditingSelfTest(url:URL,document:IBookDocument,backupRoot:URL) thro
 // Lesson scripts remain in opaque-origin sandboxed frames.
 final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,WKUIDelegate,NSWindowDelegate {
     private let web:WKWebView
+    private let upgradeBridge=LegacyUpgradeBridge()
+    var onUpgrade:(()->Void)? {didSet{upgradeBridge.action=onUpgrade}}
     var onClose:(()->Void)?
     init(document:IBookDocument,url:URL,appearance:NSAppearance?) throws {
         let config=WKWebViewConfiguration()
@@ -272,6 +274,7 @@ final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,WKUIDele
         let workspaceStore=try DocumentWorkspaceStore(root:support.appendingPathComponent("iBook/document-workspaces",isDirectory:true),identity:document.id)
         let workspace=workspaceStore.load(book:document.book)
         config.userContentController.addScriptMessageHandler(workspaceStore,contentWorld:.page,name:"documentWorkspace")
+        config.userContentController.addScriptMessageHandler(upgradeBridge,contentWorld:.page,name:"upgradeFlexible")
         web=WKWebView(frame:.zero,configuration:config)
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1050,height:800),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.isReleasedWhenClosed=false

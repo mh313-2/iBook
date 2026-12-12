@@ -29,14 +29,38 @@ source=source.replace(needle,"""  if(source&&source.kind){
     try{const group=el('article','book-graph semantic-card');group.append(recursivePreview(source,()=>unifiedOpen(row)),t);return group}catch(error){console.error('Recursive preview failed',error)}
   }
 """+needle)
+# Mac-only creation entry point. Keep app-library copies explicit.
+needle="p.append(grid);if(unifiedFilter!=='local')p.append(plus('book'));"
+assert source.count(needle)==1
+source=source.replace(needle,"""p.append(grid);const create=btn('+ New iBook',()=>native.rpc('createFlexible',{}).then(()=>refreshUnifiedLibrary(true)).catch(e=>notice(e.message)),'primary');p.append(create);if(unifiedFilter!=='local')p.append(btn('New legacy app book',()=>createLegacyBook(),'secondary'));""")
+needle="function unifiedRoot(p){"
+assert source.count(needle)==1
+source=source.replace(needle,"function createLegacyBook(){create('book')}\n"+needle)
+needle="function menu(id){let e=find(id);if(!e)return;modal(e.title,d=>{let m=el('div','menu');let item=(label,fn)=>m.append(btn(label,fn,''));"
+assert source.count(needle)==1
+source=source.replace(needle,needle+"""if(native&&e.type==='book')item('Save flexible local copy…',()=>{d.close();native.rpc('createFlexible',{bookId:id}).then(()=>refreshUnifiedLibrary(true)).catch(error=>notice(error.message))});""")
 main.write_text(source,encoding="utf-8")
 css=source[source.index("<style>")+7:source.index("</style>")]
-graph_code=source[source.index("function graphLayout("):source.index("function graphPage(")]
+# Extract precisely the two top-level graph functions, not the unrelated
+# legacy library/editor startup between them and graphPage().
+def function_body(name):
+    start=source.index("function "+name+"(")
+    end=source.index("\n}",start)+2
+    return source[start:end]
+graph_code=function_body("graphLayout")+"\n"+function_body("knowledgeGraph")
+assert "function library(" not in graph_code and "workspaceReady" not in graph_code
 covers=Path(__file__).parent.parent.joinpath("shared/semantic-previews.js").read_text()
 extra="""
 html,body{height:100%;margin:0}body{overflow:hidden}
 .recursive-top{height:52px;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--line)}
 .recursive-top input{margin-left:auto;max-width:230px}
+.recursive-tree-row{display:flex;align-items:center;gap:2px;min-width:0}
+.recursive-sidebar .tree-toggle{width:24px;min-width:24px;padding:4px;text-align:center;color:var(--muted)}
+.recursive-sidebar .tree-label{flex:1;min-width:0}
+.recursive-sidebar .tree-add{width:26px;min-width:26px;padding:4px;text-align:center;color:var(--accent)}
+.recursive-sidebar .tree-add:hover{background:var(--soft)}
+.recursive-empty{padding:24px 12px;border:1px dashed var(--line);border-radius:14px;text-align:center}
+.recursive-empty .row{justify-content:center;margin-top:12px}
 .recursive-main{display:grid;grid-template-columns:230px minmax(0,1fr);height:calc(100vh - 52px)}
 .recursive-main.collapsed{grid-template-columns:minmax(0,1fr)}
 .recursive-sidebar{border-right:1px solid var(--line);overflow:auto;padding:15px 10px}

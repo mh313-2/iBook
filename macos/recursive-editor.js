@@ -1,7 +1,8 @@
 const boot=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('__RECURSIVE_PAYLOAD__'),c=>c.charCodeAt(0))));
 let root=boot.root,revision=boot.revision,current=root.id,reading=false,saving=false,checking=false,query='',sidebar=true,backStack=[];
+const expanded=new Set([root.id]);
 const $=id=>document.getElementById(id);
-const uid=()=>crypto.randomUUID();
+const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
 const clone=o=>JSON.parse(JSON.stringify(o));
 const el=(tag,cls='',text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n};
 const btn=(text,fn,cls='')=>{const b=el('button',cls,text);b.type='button';b.onclick=fn;return b};
@@ -15,7 +16,7 @@ function locate(id,tree=root){
 }
 function notice(text){$('status').textContent=text}
 function titleOK(title){title=title.trim();if(!title||title.length>160)throw Error('Use a title of 1–160 characters');return title}
-function show(id,record=true){if(!locate(id))return;if(record&&id!==current)backStack.push(current);current=id;query='';reading=false;$('reader').hidden=true;$('lessonFrame').srcdoc='';render()}
+function show(id,record=true){if(!locate(id))return;if(record&&id!==current)backStack.push(current);current=id;for(const folder of locate(id).path)if(folder.kind==='container')expanded.add(folder.id);query='';$('search').value='';reading=false;$('reader').hidden=true;$('lessonFrame').srcdoc='';render()}
 function back(){if($('dialog').open){$('dialog').close();return}if(reading){reading=false;$('reader').hidden=true;$('lessonFrame').srcdoc='';render();return}const prior=backStack.pop();if(prior&&locate(prior)){show(prior,false);return}const parent=locate(current)?.parent;if(parent)show(parent.id,false)}
 function modal(title,body){const d=$('dialog');if(d.open)d.close();d.replaceChildren(el('h2','',title));body(d);d.showModal()}
 function field(d,label,value='',area=false){const wrap=el('div','field'),l=el('label','',label),input=el(area?'textarea':'input');input.value=value;input.id=uid();l.htmlFor=input.id;wrap.append(l,input);d.append(wrap);return input}
@@ -46,7 +47,7 @@ function createNode(parentId,kind){
     actions(d,btn('Cancel',()=>d.close()),btn('Create',attempt(async()=>{
       const next=clone(root),parent=locate(parentId,next)?.node;if(parent?.kind!=='container')throw Error('Folder unavailable');
       const n={id:uid(),title:titleOK(title.value),kind};if(kind==='container'){n.children=[];n.view={kind:'graph'}}else{if(!html.value.trim())throw Error('Add the HTML lesson');n.html=html.value;n.preview=cover()}
-      parent.children.push(n);await commit(next,base);d.close();render();
+      parent.children.push(n);await commit(next,base);d.close();expanded.add(parentId);show(n.id);
     }),'primary'))
   });
 }
@@ -84,10 +85,29 @@ function openLesson(n){
   const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' \'unsafe-eval\' data: blob:; style-src \'unsafe-inline\' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src \'none\'; object-src \'none\'; frame-src \'none\'; form-action \'none\'; base-uri \'none\';">';
   $('lessonFrame').srcdoc=policy+n.html;$('reader').hidden=false;
 }
+function addNodeMenu(id){
+  modal('Add to '+locate(id).node.title,d=>{
+    const menu=el('div','menu');menu.append(btn('New folder…',()=>createNode(id,'container')),btn('New HTML lesson…',()=>createNode(id,'document')));d.append(menu);actions(d,btn('Cancel',()=>d.close()));
+  });
+}
+function renderTree(){
+  const tree=$('tree');tree.replaceChildren();
+  function append(n,depth){
+    const row=el('div','recursive-tree-row');row.style.paddingLeft=Math.min(depth,16)*12+'px';
+    if(n.kind==='container'){
+      const toggle=btn(expanded.has(n.id)?'⌄':'›',()=>{if(expanded.has(n.id))expanded.delete(n.id);else expanded.add(n.id);renderTree()},'tree-toggle');
+      toggle.setAttribute('aria-label',(expanded.has(n.id)?'Collapse ':'Expand ')+n.title);toggle.setAttribute('aria-expanded',String(expanded.has(n.id)));row.append(toggle);
+    }else row.append(el('span','tree-toggle','·'));
+    const label=btn(n.title,()=>show(n.id),'tree-label'+(n.id===current?' active':''));label.title=locate(n.id).path.map(v=>v.title).join(' / ');row.append(label);
+    if(n.kind==='container'){const addButton=btn('+',()=>addNodeMenu(n.id),'tree-add');addButton.setAttribute('aria-label','Add to '+n.title);row.append(addButton)}
+    tree.append(row);
+    if(n.kind==='container'&&expanded.has(n.id))for(const child of n.children)append(child,depth+1);
+  }append(root,0);
+}
 function render(){
   const item=locate(current)||locate(root.id);current=item.node.id;const n=item.node;
   $('sidebar').hidden=!sidebar;$('main').classList.toggle('collapsed',!sidebar);
-  $('tree').replaceChildren();for(const e of recursiveEntries(root)){const route=locate(e.id).path;const b=btn(e.title,()=>show(e.id),e.id===current?'active':'');b.style.paddingLeft=12+(route.length-1)*15+'px';$('tree').append(b)}
+  renderTree();
   const content=$('content');content.replaceChildren();
   const crumb=el('nav','crumb');for(const [i,p] of item.path.entries()){if(i)crumb.append(el('span','','/'));crumb.append(btn(p.title,()=>show(p.id),i===item.path.length-1?'current':''))}content.append(crumb);
   const header=el('div','recursive-heading'),titles=el('div');titles.append(el('h1','',n.title),el('p','muted',boot.filename+' / '+item.path.slice(1).map(v=>v.title).join(' / ')));header.append(titles,btn('⋯',()=>options(n.id),'secondary'));
@@ -98,7 +118,7 @@ function render(){
   }
   if(n.kind==='document'){content.append(summaryCover(n),btn('Open lesson',()=>openLesson(n),'primary'));return}
   if(n.view?.kind!=='cards'&&(n.children.length||n.view?.kind==='graph'))content.append(recursiveGraph(n,e=>show(e.id)));
-  const cards=el('div','cards');for(const child of n.children)cards.append(card(child));if(!n.children.length)cards.append(el('p','muted','Add a folder or a final HTML document.'));content.append(cards)
+  const cards=el('div','cards');for(const child of n.children)cards.append(card(child));if(!n.children.length){const empty=el('div','recursive-empty');empty.append(el('p','muted','Add a folder or a final HTML document.'),add(el('div','row'),btn('+ Folder',()=>createNode(n.id,'container'),'secondary'),btn('+ HTML',()=>createNode(n.id,'document'),'primary')));cards.append(empty)}content.append(cards)
 }
 function card(node){
   const group=el('article','book-graph semantic-card');group.append(recursivePreview(node,e=>show(e.id)));
@@ -111,4 +131,4 @@ async function checkRevision(){
 }
 $('back').onclick=back;$('toggleSidebar').onclick=()=>{sidebar=!sidebar;render()};$('home').onclick=()=>show(root.id);$('search').oninput=e=>{query=e.target.value;render()};$('closeReader').onclick=back;
 window.recursiveCommand=name=>{if(name==='back')back();if(name==='library')show(root.id);if(name==='search'||name==='palette')$('search').focus();if(name==='sidebar'){sidebar=!sidebar;render()}};
-render();setInterval(checkRevision,5000);window.addEventListener('focus',checkRevision);
+render();window.recursiveUIReady=true;setInterval(checkRevision,5000);window.addEventListener('focus',checkRevision);
