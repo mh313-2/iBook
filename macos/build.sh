@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+echo '2a510c79a0b06bec67f0d0d6fb11385de84b86804fa16c1e7e78d8b4b127fc87  iBook-Android-v0.6.1.zip' | shasum -a 256 -c -
+mkdir -p dist/iBook.app/Contents/{MacOS,Resources}
+app=dist/iBook.app/Contents
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+unzip -q iBook-Android-v0.6.1.zip -d "$tmp"
+python3 "$tmp/validate_library.py" "$tmp/library.json"
+cp "$tmp/library.json" "$app/Resources/library.json"
+python3 - "$tmp/android/app/src/main/assets/index.html" "$app/Resources/index.html" <<'PY'
+from pathlib import Path
+import sys
+s = Path(sys.argv[1]).read_text(encoding="utf-8")
+anchor = "workspaceReady=true;activateWorkspace();"
+assert s.count(anchor) == 1, "Shared UI changed; review Mac adapter"
+s = s.replace(anchor, anchor + """
+window.folioMacCommand = name => {
+ if (name === 'back') appBack();
+ if (name === 'new') addHomeTab();
+ if (name === 'tabs') { if ($('tabOverview').hidden) showTabs(); else hideTabs(); }
+ if (name === 'search') { if (!$('reader').hidden) newWorkspaceTab({view:'search'}); else setTab('search'); }
+ if (name === 'sync') syncPoll(true);
+};
+""")
+s = s.replace("Reading history and tabs stay on this phone.", "Reading history and tabs stay on this Mac.")
+s = s.replace("Checks on launch, every minute while active, and periodically in the background.", "Checks on launch, on returning to the app, and every minute while active. No synchronization while iBook is closed.")
+s = s.replace("Read-only token (optional for public repositories)", "Token (leave empty for your public library)")
+s = s.replace("</style></head>", """
+@media(min-width:900px){
+ .app{max-width:960px}
+ .main{padding-left:32px;padding-right:32px}
+ .tab-grid{max-width:1000px;grid-template-columns:repeat(3,minmax(0,1fr))}
+ .tab-card{height:205px}
+}
+</style></head>""", 1)
+Path(sys.argv[2]).write_text(s, encoding="utf-8")
+PY
+cat > "$app/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>iBook</string>
+<key>CFBundleIdentifier</key><string>com.foliostudio.ibook.mac</string>
+<key>CFBundleName</key><string>iBook</string>
+<key>CFBundleDisplayName</key><string>iBook</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.6.1</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+</dict></plist>
+PLIST
+plutil -lint "$app/Info.plist"
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+for arch in arm64 x86_64; do
+  xcrun swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
+    -framework Cocoa -framework WebKit -framework CryptoKit macos/iBook.swift -o "$tmp/ibook-$arch"
+done
+lipo -create "$tmp/ibook-arm64" "$tmp/ibook-x86_64" -output "$app/MacOS/iBook"
+lipo -verify_arch arm64 x86_64 "$app/MacOS/iBook"
+codesign --force --sign - dist/iBook.app
+codesign --verify --deep --strict dist/iBook.app
+ditto -c -k --keepParent dist/iBook.app dist/iBook-macOS-universal.zip
+shasum -a 256 dist/iBook-macOS-universal.zip > dist/iBook-macOS-universal.zip.sha256
