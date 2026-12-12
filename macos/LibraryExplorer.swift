@@ -257,8 +257,9 @@ private final class ExplorerModel: ObservableObject {
             let urls=try FileManager.default.contentsOfDirectory(at:url,includingPropertiesForKeys:Array(keys),options:[.skipsHiddenFiles,.skipsPackageDescendants])
             var result:[ExplorerItem]=[]
             for child in urls {
-                guard let values=try? child.resourceValues(forKeys:keys), values.isSymbolicLink != true, values.isPackage != true,permitted(child) else{continue}
+                guard let values=try? child.resourceValues(forKeys:keys), values.isSymbolicLink != true,permitted(child) else{continue}
                 if values.isDirectory == true {
+                    guard values.isPackage != true else{continue}
                     result.append(ExplorerItem(id:"disk:"+child.path,name:child.lastPathComponent,detail:"Folder",kind:.directory,url:child))
                 } else if values.isRegularFile == true && supported.contains(child.pathExtension.lowercased()){
                     let bytes=Int64(values.fileSize ?? 0)
@@ -338,7 +339,7 @@ private final class ExplorerModel: ObservableObject {
         case .directory:if let url=item.url,permitted(url){go(.archive(url))}
         case .document:
             guard let url=item.url,permitted(url),supported.contains(url.pathExtension.lowercased()),
-                  let v=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey]),v.isRegularFile==true,v.isSymbolicLink != true,v.isPackage != true else{return}
+                  let v=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey]),v.isRegularFile==true,v.isSymbolicLink != true else{return}
             // Open only an explicitly selected supported document, never applications or scripts.
             if url.pathExtension.lowercased()=="ibook" {openDocument(url)}
             else if !NSWorkspace.shared.open(url){issue=ExplorerIssue("No application could open this document")}
