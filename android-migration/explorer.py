@@ -259,5 +259,5 @@ async function archiveImport(item){
 }
 function exportBackup(){""")
 ])
-edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 12; versionName '1.4.0'")])
+edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 13; versionName '1.5.0'")])
 print("Android SAF Explorer overlay applied")

@@ -26,6 +26,7 @@ public final class DocumentActivity extends Activity {
     private Uri document;
     private String identity,revision,boot;
     private JSONObject currentBook;
+    private DocumentRevision pendingRevision;
     private AtomicFile workspaceFile;
     private boolean workspaceDamaged;
     private String lastWorkspaceBytes;
@@ -77,6 +78,24 @@ public final class DocumentActivity extends Activity {
             .put("workspaceDamaged",workspaceDamaged).put("base",JSONObject.NULL).put("url","")
             .put("documentRevision",revision).put("documentWritable",writable).toString();
     }
+    private JSONObject checkRevision(JSONObject args)throws Exception{
+        String displayed=args.getString("revision");
+        if(!displayed.matches("[a-f0-9]{64}"))throw new IOException("Invalid revision");
+        byte[] raw=read();
+        String actual=DocumentRevision.hash(raw);
+        if(actual.equals(displayed)&&actual.equals(revision)){pendingRevision=null;return new JSONObject().put("changed",false);}
+        DocumentRevision candidate=DocumentRevision.read(raw,identity);
+        pendingRevision=candidate;
+        return new JSONObject().put("changed",true).put("revision",candidate.hash).put("book",candidate.book);
+    }
+    private boolean acceptRevision(JSONObject args)throws Exception{
+        String accepted=args.getString("revision");
+        if(pendingRevision==null||!pendingRevision.hash.equals(accepted))throw new IOException("Revision check expired");
+        // Read-only revision adoption, no write to the external document.
+        DocumentRevision.requireBase(accepted,read());
+        revision=pendingRevision.hash;currentBook=pendingRevision.book;pendingRevision=null;
+        return true;
+    }
     private JSONObject saveBook(JSONObject args)throws Exception{
         if(!writable)throw new IOException("This file is read-only");
         JSONObject book=args.getJSONObject("book");
@@ -84,7 +103,10 @@ public final class DocumentActivity extends Activity {
         ArchiveExplorer.validateDocument(raw);
         if(!identity.equals(book.getString("id")))throw new IOException("Book identity cannot change");
         byte[] replacement=raw.getBytes(StandardCharsets.UTF_8),before=read();
-        if(!revision.equals(args.getString("revision"))||!revision.equals(hash(before)))throw new IOException("File changed elsewhere; close and reopen before editing");
+        String base=args.getString("revision");
+        if(!revision.equals(base))throw new IOException("Displayed revision is not current; refresh before saving");
+        DocumentRevision.requireBase(base,before);
+        pendingRevision=null;
         if(Arrays.equals(before,replacement)){currentBook=book;return new JSONObject().put("revision",revision);}
         File dir=new File(getFilesDir(),"document-edit-backups");
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create recovery backup");
@@ -134,6 +156,8 @@ public final class DocumentActivity extends Activity {
                         switch(method){
                             case "load":value=boot;break;
                             case "documentSave":value=saveBook(args);break;
+                            case "documentRevision":value=checkRevision(args);break;
+                            case "documentAcceptRevision":value=acceptRevision(args);break;
                             case "documentWorkspace":value=saveWorkspace(args);break;
                             case "theme":boolean dark=args.optBoolean("dark");runOnUiThread(()->{int c=dark?Color.BLACK:Color.WHITE;getWindow().setStatusBarColor(c);getWindow().setNavigationBarColor(c);getWindow().getDecorView().setSystemUiVisibility(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);root.setBackgroundColor(c);});value=true;break;
                             case "close":runOnUiThread(this::finish);value=true;break;
@@ -161,6 +185,7 @@ public final class DocumentActivity extends Activity {
         });
         web.loadUrl(HOME);
     }
+    @Override protected void onResume(){super.onResume();if(web!=null)web.evaluateJavascript("window.folioDocumentForeground && window.folioDocumentForeground()",null);}
     @Override public void onBackPressed(){
         if(web==null){finish();return;}
         web.evaluateJavascript("window.folioDocumentBack ? window.folioDocumentBack() : false",value->{if("false".equals(value))finish();});

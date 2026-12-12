@@ -66,6 +66,9 @@ Tap an iBook in Explorer to open the actual file in a separate single-book edito
 ## Android persistent workspaces (1.4)
 Each standalone book restores its independent tabs, active view, reading history, theme and main-page scroll position from private atomic metadata keyed by its permanent ID. Reading does not rewrite the actual book or the shared-library state. Renaming or moving a document preserves its workspace on reopen; duplicate copies with the same ID share session metadata. Stale lesson references are reconciled at startup. Corrupt metadata is preserved and session persistence is disabled for that book until repaired. In-lesson widget state and live external-file updates remain future work. No private workspace data is uploaded.
 
+## Android live document updates (1.5)
+Open local books check their on-disk revision every five seconds while visible and on return to the document. Only validated same-ID revisions may be adopted. Active lessons, editing dialogs, input, HTML import and tab overview defer refresh. Unchanged lesson frames stay intact; changed or removed lesson frames are invalidated, and reading metadata is reconciled. Native acceptance rechecks the candidate revision before allowing further writes. Missing/corrupt/replaced files leave the displayed content intact. No automatic background editing or GitHub linking of Android archive files yet. Providers without reliable document URI access may require reopening a moved file. SAF cannot guarantee atomic replacement.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.
