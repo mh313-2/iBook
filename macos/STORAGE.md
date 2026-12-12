@@ -29,3 +29,6 @@ Physical archive folders expose Add iBook: create a new stable identity, embed a
 
 ## Direct editing (1.6.2)
 Single-document UI restores main editor actions and uses a narrowly scoped native document writer, with stable identity, exact-byte conflict checking, prior-revision backup and acknowledged saves. It does not expose the shared library bridge. Empty creation starts without chapters; existing content is not migrated or removed. Local edits are never uploaded automatically.
+
+## Persistent workspace (1.7)
+Local metadata keyed by permanent book ID stores bounded, validated navigation fields only. Standalone document content is always loaded from the actual file, never from the workspace. Invalid references are reconciled on open. Metadata does not travel with the document to another device. Duplicate copies of one stable ID share the workspace. No lesson-frame state persistence or live reload yet.

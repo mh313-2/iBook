@@ -121,6 +121,7 @@ func documentSelfTest(seed:URL) throws {
     let empty=try IBookDocument(url:blankURL)
     guard empty.id==blank.id,(empty.book["chapters"] as? [[String:Any]])?.isEmpty==true else{throw ExplorerIssue("Empty book creation failed")}
     try documentEditingSelfTest(url:blankURL,document:empty,backupRoot:canonical.appendingPathComponent("Edit backups"))
+    try workspaceSelfTest(seed:seed)
     print("PASS: self-contained book document, round trip, overwrite rejection, Finder-style move and rename, invalid input rejection, new local book and HTML lesson creation")
 }
 
@@ -217,6 +218,9 @@ final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,WKUIDele
         let support=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
         let writer=try DocumentWriter(url:url,document:document,backupRoot:support.appendingPathComponent("iBook/document-edit-backups",isDirectory:true))
         config.userContentController.addScriptMessageHandler(writer,contentWorld:.page,name:"documentSave")
+        let workspaceStore=try DocumentWorkspaceStore(root:support.appendingPathComponent("iBook/document-workspaces",isDirectory:true),identity:document.id)
+        let workspace=workspaceStore.load(book:document.book)
+        config.userContentController.addScriptMessageHandler(workspaceStore,contentWorld:.page,name:"documentWorkspace")
         web=WKWebView(frame:.zero,configuration:config)
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1050,height:800),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.isReleasedWhenClosed=false
@@ -230,8 +234,11 @@ final class IBookDocumentWindow:NSWindowController,WKNavigationDelegate,WKUIDele
         web.navigationDelegate=self
         web.uiDelegate=self
         let dark=appearance?.bestMatch(from:[.darkAqua,.aqua]) != .aqua
-        let state:[String:Any]=["lib":["schema":1,"books":[document.book]],"theme":dark ? "dark":"light","last":NSNull(),"base":NSNull(),"url":""]
-        let payload=try JSONSerialization.data(withJSONObject:state,options:[.sortedKeys]).base64EncodedString()
+        let metadata=try workspace.dictionary()
+        var state:[String:Any]=["lib":["schema":1,"books":[document.book]],"theme":workspace.theme ?? (dark ? "dark":"light"),"last":NSNull(),"base":NSNull(),"url":""]
+        if let last=workspace.last {state["last"]=last}
+        if let history=metadata["history"] {state["history"]=history}
+        let payload=try JSONSerialization.data(withJSONObject:["state":state,"workspace":metadata],options:[.sortedKeys]).base64EncodedString()
         guard let template=Bundle.main.url(forResource:"document",withExtension:"html") else{throw ExplorerIssue("Missing shared document reader")}
         let source=try String(contentsOf:template,encoding:.utf8)
         let marker="__IBOOK_DOCUMENT_PAYLOAD__"

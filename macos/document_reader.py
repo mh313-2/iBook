@@ -12,12 +12,32 @@ def replace(old, new, count=1):
         raise ValueError("Unexpected document overlay anchor: " + old[:100])
     s = s.replace(old, new)
 
-# Only a narrowly scoped document-save handler is installed. Navigation is in memory.
+# Only document-save and scoped workspace handlers are installed.
 replace("const channel=window.FolioBridge;", """const channel=null;
 const payload='__IBOOK_DOCUMENT_PAYLOAD__';
-const documentState=new TextDecoder().decode(Uint8Array.from(atob(payload),c=>c.charCodeAt(0)));
-const documentMemory=new Map([['ibook-graph-demo-v04',documentState]]);
-const localStorage={getItem:k=>documentMemory.get(k)??null,setItem:(k,v)=>documentMemory.set(k,String(v))};""")
+const documentBoot=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(payload),c=>c.charCodeAt(0))));
+const documentMemory=new Map([['ibook-graph-demo-v04',JSON.stringify(documentBoot.state)]]);
+if(documentBoot.workspace?.workspace)documentMemory.set('ibook-tabs-v05',JSON.stringify(documentBoot.workspace.workspace));
+if(typeof documentBoot.workspace?.sidebar==='boolean')documentMemory.set('ibook-desktop-sidebar-v1',documentBoot.workspace.sidebar?'1':'0');
+let lastWorkspaceWrite='',workspaceWriteError=false;
+function writeDocumentWorkspace(){
+  const current=JSON.parse(documentMemory.get('ibook-graph-demo-v04'));
+  const meta={theme:current.theme,last:current.last??null,history:Array.isArray(current.history)?current.history.slice(0,2000):[],workspace:JSON.parse(documentMemory.get('ibook-tabs-v05')||'null'),sidebar:documentMemory.get('ibook-desktop-sidebar-v1')==='1'};
+  const raw=JSON.stringify(meta);
+  if(raw===lastWorkspaceWrite)return;
+  lastWorkspaceWrite=raw;
+  window.webkit.messageHandlers.documentWorkspace.postMessage(raw).then(reply=>{
+    if(!reply?.ok)throw Error(reply?.error||'Workspace save failed');
+    workspaceWriteError=false;
+  }).catch(error=>{
+    if(lastWorkspaceWrite===raw)lastWorkspaceWrite='';
+    if(!workspaceWriteError){workspaceWriteError=true;window.folioNotice?.('Reading workspace could not be saved: '+error.message)}
+  });
+}
+const localStorage={getItem:k=>documentMemory.get(k)??null,setItem:(k,v)=>{
+  documentMemory.set(k,String(v));
+  if(['ibook-graph-demo-v04','ibook-tabs-v05','ibook-desktop-sidebar-v1'].includes(k))writeDocumentWorkspace();
+}};""")
 replace("if(githubApplying)throw Error('Library is updating; retry in a moment');", "if(JSON.stringify(next.lib)!==JSON.stringify(state.lib))throw Error('Use the document editor to save book changes');if(githubApplying)throw Error('Library is updating; retry in a moment');")
 replace("function update(fn){try{let next=clone(state);fn(next.lib,next);save(next);render()}catch(e){notice(e.message)}}", """let documentSaving=false;
 async function commitDocument(next, expected=JSON.stringify(state.lib)){
@@ -63,7 +83,7 @@ s=s[:start]+"""function settings(p){
   let row=el('div','row');
   for(let t of ['system','light','dark'])row.append(btn(t[0].toUpperCase()+t.slice(1),()=>attempt(()=>{save({...state,theme:t});render()}),state.theme===t?'primary':'secondary'));
   a.append(row);p.append(a);
-  let b=el('section','panel');add(b,el('h2','','Local document'),el('p','muted','Edits save to this iBook file. Tabs, reading history and appearance apply to this window session. Reopen the file if it changes elsewhere.'));p.append(b);
+  let b=el('section','panel');add(b,el('h2','','Local document'),el('p','muted','Edits save to this iBook file. Tabs, reading history and appearance are restored on this Mac when you reopen the book. Reopen the file if it changes elsewhere.'));p.append(b);
 }
 """+s[end:]
 replace("['resume','Continue'],['ai','AI Studio']", "['resume','Continue']",2)
@@ -73,6 +93,15 @@ replace("if(tab==='ai')ai(content);", "")
 replace("function setTab(t){", "function setTab(t){if(t==='ai')return;")
 replace("function desktopNavigate(action){", "function desktopNavigate(action){if(action==='ai'||action==='sync')return;")
 replace("top.insertBefore(quick,top.querySelector('.header-new-tab'));top.insertBefore(sync,quick);refreshDesktopSync();", "top.insertBefore(quick,top.querySelector('.header-new-tab'));const local=el('span','desktop-sync','Local document');top.insertBefore(local,quick);")
+# Record the current main-page scroll position after scrolling settles.
+replace("workspaceReady=true;installDesktopReaderReveal();activateWorkspace();", """workspaceReady=true;installDesktopReaderReveal();activateWorkspace();
+let workspaceScrollTimer;
+window.addEventListener('scroll',()=>{
+  if(!$('reader').hidden)return;
+  clearTimeout(workspaceScrollTimer);
+  workspaceScrollTimer=setTimeout(()=>persistWorkspace(),180);
+},{passive:true});
+""")
 # The native picker permits only explicitly chosen HTML lesson files.
 # Strict assertion: the shared sandbox and resource restrictions remain intact.
 assert "f.setAttribute('sandbox','allow-scripts')" in s

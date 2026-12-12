@@ -45,6 +45,9 @@ In Explorer, choose your archive, navigate to any real folder and use Add iBook.
 ## Direct document editing (1.6.2)
 New empty iBooks contain no automatically created chapters. Opening a standalone file starts at its chapter list and uses the main reader's chapter/lesson creation, HTML import, editing, rename, reorder and deletion controls. The isolated main frame may save only the already-opened book. A native coordinated write checks the original bytes, preserves the permanent book ID and backs up the previous revision in document-edit-backups before atomic replacement. The interface awaits the write result. External modifications require reopening; existing linked books with local changes are protected by the managed-sync baseline. No upload or changes to other books. Existing Chapter 1 entries are preserved and can be deleted manually. Tabs and history are still session-local.
 
+## Persistent document workspaces (1.7)
+Standalone books now restore tabs, active view/lesson, grouped reading history, theme, sidebar preference and main-page scroll position from local metadata in document-workspaces/<book-id>.json. A Finder rename or move does not change the identity. Duplicate copies sharing the same ID share reading metadata; separate windows can have last-writer-wins navigation state. Book bytes remain unchanged by reading. Deleted lessons are reconciled when reopening; invalid metadata is rejected, and corrupt existing metadata is preserved. Workspace data is private and is not uploaded. In-lesson iframe scroll and interactive widget state are not persisted, and external content changes still require reopening.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.
