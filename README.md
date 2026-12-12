@@ -30,6 +30,9 @@ Explorer is now named Explorer. Choose your actual archive folder once; a local 
 ## Archive indexing (1.3)
 Explorer scans the selected root for .ibook files on a utility queue. All iBook Files shows paths and whether content matches the saved shared library, differs, or has no shared counterpart. Duplicate IDs groups copies by stable ID; Not Found in Archive lists shared books absent from a completed scan. Refresh manually or keep Explorer visible for a 45-second refresh. Renames/moves inside the root are rediscovered. Scans skip hidden items, packages, aliases and symlinks; incomplete scans are marked, and scan limits are 100,000 entries and 10,000 valid books. Index is in-memory and rebuilt each scan, not a persistent incremental cache. No files are updated or uploaded by scanning.
 
+## Incremental GitHub downloads (1.4)
+The Mac now uses manifest.json and individual books/<id>.ibook files from the public shared repository. Each fetched document must match its Git blob hash, stable ID and title. The private remote-books cache reuses unchanged revisions across restarts. Only a complete, validated catalog is published to the existing UI; on any error the prior offline snapshot is retained. The existing dirty-draft and reader-safety gates remain unchanged. Catalog checks are token-free and read-only. Existing placed files are snapshots until managed file synchronization is implemented. Android and the existing UI still have the compatibility aggregate size limits. Tests exercise cold loads, unchanged and changed-only requests, invalid manifests, corrupt remote revisions and cross-book ID collisions using a local fixture, without a network dependency.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.

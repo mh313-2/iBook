@@ -19,6 +19,9 @@ private func object(_ data: Data) throws -> [String: Any] {
 private func encode(_ value: [String: Any]) throws -> Data {
     try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
 }
+func validateCatalogLibrary(_ library:[String:Any]) throws {
+    try validate(library)
+}
 func validatePortableBook(_ book: [String: Any]) throws {
     try validate(["schema":1,"books":[book]])
 }
@@ -163,6 +166,8 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     var recoveryNotice: String?
     var syncing = false
     var generation = 0
+    var lastDownloaded: Int?
+    var lastReused: Int?
     let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
@@ -227,6 +232,8 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         if let digest = snapshot?["digest"] { result["digest"] = digest }
         if let checked = checked { result["checked"] = checked }
         if let error = lastError { result["error"] = error }
+        if let count=lastDownloaded {result["downloadedBooks"]=count}
+        if let count=lastReused {result["cachedBooks"]=count}
         return result
     }
     func refresh(_ finish: @escaping (Result<Any, Error>) -> Void) {
@@ -234,35 +241,38 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         guard !syncing else { finish(.success(false)); return }
         syncing = true
         let started = generation
-        var request = URLRequest(url: URL(string: "https://raw.githubusercontent.com/mh313-2/iBook-s-Library/main/library.json")!)
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        session.dataTask(with: request) { [weak self] data, response, error in
+        let cache=BookCache(root:file("remote-books"))
+        let session=self.session
+        Task { [weak self] in
+            let result:Result<CatalogSnapshot,Error>
+            do {
+                let loader=CatalogLoader(cache:cache,fetch:{path,limit in
+                    try await fetchCatalogFile(session:session,path:path,limit:limit)
+                })
+                result = .success(try await loader.load())
+            }catch{result = .failure(error)}
             DispatchQueue.main.async {
-                guard let self = self else { finish(.failure(problem("Window closed"))); return }
-                self.syncing = false
-                guard self.enabled, self.generation == started else { finish(.success(false)); return }
+                guard let self=self else{finish(.failure(problem("Window closed")));return}
+                self.syncing=false
+                guard self.enabled,self.generation==started else{finish(.success(false));return}
                 do {
-                    if let error = error { throw error }
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                          http.url?.scheme == "https", http.url?.host == "raw.githubusercontent.com",
-                          let data = data, data.count <= maxLibrary else { throw problem("GitHub download failed or exceeded size limit") }
-                    let library = try object(data)
-                    try validate(library)
-                    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-                    let next: [String: Any] = ["repo":repository,"branch":branch,"digest":digest,"library":library]
-                    if self.snapshot?["digest"] as? String != digest {
-                        try encode(next).write(to: self.file("remote.json"), options: .atomic)
-                        self.snapshot = next
+                    let fetched=try result.get()
+                    let next:[String:Any]=["repo":repository,"branch":branch,"digest":fetched.digest,"library":fetched.library]
+                    if self.snapshot?["digest"] as? String != fetched.digest {
+                        try encode(next).write(to:self.file("remote.json"),options:.atomic)
+                        self.snapshot=next
                     }
-                    self.checked = Int(Date().timeIntervalSince1970 * 1000)
-                    self.lastError = nil
+                    self.lastDownloaded=fetched.downloaded
+                    self.lastReused=fetched.reused
+                    self.checked=Int(Date().timeIntervalSince1970*1000)
+                    self.lastError=nil
                     finish(.success(true))
-                } catch {
-                    self.lastError = "Offline or sync failed: " + error.localizedDescription
+                }catch{
+                    self.lastError="Offline or sync failed: "+error.localizedDescription
                     finish(.failure(error))
                 }
             }
-        }.resume()
+        }
     }
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage,
@@ -668,6 +678,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
         try explorerSelfTest()
         try documentSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try archiveIndexSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
+        try catalogSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         exit(0)
     } catch {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
