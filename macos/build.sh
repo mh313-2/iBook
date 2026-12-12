@@ -60,7 +60,7 @@ for arch in arm64 x86_64; do
     -framework Cocoa -framework WebKit -framework CryptoKit macos/iBook.swift -o "$tmp/ibook-$arch"
 done
 lipo -create "$tmp/ibook-arm64" "$tmp/ibook-x86_64" -output "$app/MacOS/iBook"
-lipo -verify_arch arm64 x86_64 "$app/MacOS/iBook"
+lipo "$app/MacOS/iBook" -verify_arch arm64 x86_64
 codesign --force --sign - dist/iBook.app
 codesign --verify --deep --strict dist/iBook.app
 ditto -c -k --keepParent dist/iBook.app dist/iBook-macOS-universal.zip
