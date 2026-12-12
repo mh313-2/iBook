@@ -11,13 +11,30 @@ on:
 permissions:
   contents: read
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate source and generated interfaces
+        run: bash macos/build.sh --preflight-only
   build:
-    runs-on: macos-15
+    needs: preflight
+    # Standard Intel runner avoids retrying the same ARM runner pool.
+    # The build script still cross-compiles and verifies both architectures.
+    runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Identify assigned runner
+        run: |
+          uname -m
+          sw_vers
+          xcodebuild -version
       - name: Build and verify universal app
         run: bash macos/build.sh
       - uses: actions/upload-artifact@v4

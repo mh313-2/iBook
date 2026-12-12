@@ -100,6 +100,10 @@ class Scripts(HTMLParser):
 s=Scripts();s.feed(Path(sys.argv[1]).read_text());Path(sys.argv[2]).write_text("\n".join(s.parts))
 PY
 node --check "$tmp/document-interface.js"
+echo "PASS: source checksum, library validation, interface generation, shared regression tests and JavaScript syntax"
+if [[ "${1:-}" == "--preflight-only" ]]; then
+  exit 0
+fi
 # Generate a native icon from the original vector artwork.
 xcrun swift macos/icon.swift "$tmp/icon.png"
 mkdir "$tmp/iBook.iconset"
