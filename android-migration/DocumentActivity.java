@@ -25,6 +25,10 @@ public final class DocumentActivity extends Activity {
     private WebView web;
     private Uri document;
     private String identity,revision,boot;
+    private JSONObject currentBook;
+    private AtomicFile workspaceFile;
+    private boolean workspaceDamaged;
+    private String lastWorkspaceBytes;
     private ValueCallback<Uri[]> chooser;
     private boolean writable;
     private static String hash(byte[] raw)throws Exception{return BookCatalog.hex(MessageDigest.getInstance("SHA-256").digest(raw));}
@@ -33,17 +37,44 @@ public final class DocumentActivity extends Activity {
         if(in==null)throw new IOException("File unavailable");
         return GitHubSync.read(in,GitHubSync.MAX_LIBRARY);
     }
+    private JSONObject loadWorkspace()throws Exception{
+        File dir=new File(getFilesDir(),"document-workspaces");
+        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create workspace folder");
+        if(!DocumentSession.id(identity))throw new IOException("Invalid book identity");
+        workspaceFile=new AtomicFile(new File(dir,identity+".json"));
+        if(!workspaceFile.getBaseFile().exists()&&!new File(workspaceFile.getBaseFile().getPath()+".bak").exists())return new JSONObject();
+        try{
+            String raw=new String(GitHubSync.read(workspaceFile.openRead(),DocumentSession.LIMIT),StandardCharsets.UTF_8);
+            JSONObject result=DocumentSession.clean(GitHubSync.parseObject(raw),currentBook);
+            lastWorkspaceBytes=result.toString();
+            return result;
+        }catch(Exception error){workspaceDamaged=true;return new JSONObject();}
+    }
+    private boolean saveWorkspace(JSONObject args)throws Exception{
+        if(workspaceDamaged)throw new IOException("Previous workspace unreadable; it has been preserved");
+        JSONObject clean=DocumentSession.clean(args.getJSONObject("workspace"),currentBook);
+        String raw=clean.toString();
+        if(raw.equals(lastWorkspaceBytes))return true;
+        FileOutputStream out=workspaceFile.startWrite();
+        try{out.write(raw.getBytes(StandardCharsets.UTF_8));workspaceFile.finishWrite(out);}
+        catch(Exception error){workspaceFile.failWrite(out);throw error;}
+        lastWorkspaceBytes=raw;return true;
+    }
     private void open()throws Exception{
         if(document==null||!"content".equals(document.getScheme())||!DocumentsContract.isDocumentUri(this,document))throw new IOException("Invalid document");
         byte[] raw=read();
         JSONObject book=ArchiveExplorer.validateDocument(new String(raw,StandardCharsets.UTF_8));
-        identity=book.getString("id");revision=hash(raw);
+        identity=book.getString("id");revision=hash(raw);currentBook=book;
         writable=checkUriPermission(document,android.os.Process.myPid(),android.os.Process.myUid(),Intent.FLAG_GRANT_WRITE_URI_PERMISSION)==android.content.pm.PackageManager.PERMISSION_GRANTED;
         try(android.database.Cursor c=getContentResolver().query(document,new String[]{DocumentsContract.Document.COLUMN_FLAGS},null,null,null)){
             writable=writable&&c!=null&&c.moveToFirst()&&(c.getInt(0)&DocumentsContract.Document.FLAG_SUPPORTS_WRITE)!=0;
         }catch(Exception e){writable=false;}
+        JSONObject meta=loadWorkspace();
         boot=new JSONObject().put("lib",new JSONObject().put("schema",1).put("books",new JSONArray().put(book)))
-            .put("theme","dark").put("last",JSONObject.NULL).put("base",JSONObject.NULL).put("url","")
+            .put("theme",meta.optString("theme","system")).put("last",meta.opt("last")==null?JSONObject.NULL:meta.opt("last"))
+            .put("history",meta.optJSONArray("history")==null?new JSONArray():meta.optJSONArray("history"))
+            .put("documentWorkspace",meta.optJSONObject("workspace")==null?JSONObject.NULL:meta.optJSONObject("workspace"))
+            .put("workspaceDamaged",workspaceDamaged).put("base",JSONObject.NULL).put("url","")
             .put("documentRevision",revision).put("documentWritable",writable).toString();
     }
     private JSONObject saveBook(JSONObject args)throws Exception{
@@ -54,7 +85,7 @@ public final class DocumentActivity extends Activity {
         if(!identity.equals(book.getString("id")))throw new IOException("Book identity cannot change");
         byte[] replacement=raw.getBytes(StandardCharsets.UTF_8),before=read();
         if(!revision.equals(args.getString("revision"))||!revision.equals(hash(before)))throw new IOException("File changed elsewhere; close and reopen before editing");
-        if(Arrays.equals(before,replacement))return new JSONObject().put("revision",revision);
+        if(Arrays.equals(before,replacement)){currentBook=book;return new JSONObject().put("revision",revision);}
         File dir=new File(getFilesDir(),"document-edit-backups");
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create recovery backup");
         File recovery=new File(dir,identity+"-"+UUID.randomUUID()+".ibook");
@@ -75,7 +106,7 @@ public final class DocumentActivity extends Activity {
             writable=false;
             throw new IOException("Provider write failed. Further saves blocked. Recovery copy: "+recovery.getName(),error);
         }
-        revision=hash(replacement);
+        revision=hash(replacement);currentBook=book;
         return new JSONObject().put("revision",revision);
     }
     @Override public void onCreate(Bundle b){
@@ -103,6 +134,7 @@ public final class DocumentActivity extends Activity {
                         switch(method){
                             case "load":value=boot;break;
                             case "documentSave":value=saveBook(args);break;
+                            case "documentWorkspace":value=saveWorkspace(args);break;
                             case "theme":boolean dark=args.optBoolean("dark");runOnUiThread(()->{int c=dark?Color.BLACK:Color.WHITE;getWindow().setStatusBarColor(c);getWindow().setNavigationBarColor(c);getWindow().getDecorView().setSystemUiVisibility(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);root.setBackgroundColor(c);});value=true;break;
                             case "close":runOnUiThread(this::finish);value=true;break;
                             default:throw new IOException("Unsupported document operation");
@@ -131,7 +163,7 @@ public final class DocumentActivity extends Activity {
     }
     @Override public void onBackPressed(){
         if(web==null){finish();return;}
-        web.evaluateJavascript("window.folioBack ? window.folioBack() : false",value->{if("false".equals(value))finish();});
+        web.evaluateJavascript("window.folioDocumentBack ? window.folioDocumentBack() : false",value->{if("false".equals(value))finish();});
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);

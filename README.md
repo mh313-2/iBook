@@ -63,6 +63,9 @@ Explorer is opened via the folder icon in the main top bar, not a button inside 
 ## Android direct document editor (1.3)
 Tap an iBook in Explorer to open the actual file in a separate single-book editor using the original reader, graphs, tabs, search and chapter/lesson controls. Saves are acknowledged only after validating the document, checking its base revision, preserving a verified private recovery copy and rereading the provider's output. No shared-library bridge, GitHub writes or automatic imports. Read-only providers can be viewed. SAF providers do not guarantee atomic replacement; a failed write blocks further saves in that window and retains the prior bytes under document-edit-backups. In-app recovery UI and persistent document workspaces remain future work. The existing Settings import still creates a separate copy. Device testing is required.
 
+## Android persistent workspaces (1.4)
+Each standalone book restores its independent tabs, active view, reading history, theme and main-page scroll position from private atomic metadata keyed by its permanent ID. Reading does not rewrite the actual book or the shared-library state. Renaming or moving a document preserves its workspace on reopen; duplicate copies with the same ID share session metadata. Stale lesson references are reconciled at startup. Corrupt metadata is preserved and session persistence is disabled for that book until repaired. In-lesson widget state and live external-file updates remain future work. No private workspace data is uploaded.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.
