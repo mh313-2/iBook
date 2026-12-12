@@ -51,6 +51,9 @@ Standalone books now restore tabs, active view/lesson, grouped reading history, 
 ## Live document revisions (1.8)
 Visible standalone document windows check their current file revision every five seconds and on focus. A validated external update with the same permanent book ID is applied automatically only when no lesson, editing dialog, quick switcher, tab overview or active input is open. Unchanged lesson frames and navigation tabs are preserved; changed/deleted lesson frames are invalidated. Saves carry the exact base file hash and reject stale revisions. A missing, moved, corrupt or replaced file is reported without changing the open book; reopen a moved document. This is local polling, not an OS background service. Managed linked files still receive GitHub revisions while the app is active. Unsaved dialog text is not discarded by reload.
 
+## Android 1.0 catalog migration
+Android now uses the independent catalog for the known public shared repository on main without a token, verifying each Git blob hash and retaining cached unchanged books. Other configured repositories retain the legacy snapshot protocol. The existing application ID, state files, WorkManager job and dirty-draft safeguards are preserved. Book menu → Export iBook file uses the system save picker; Settings → Import iBook file adds a validated book to the local library and never replaces an existing identity. Imported books are local drafts, not live external-file editors. No private file uploads. Aggregate compatibility limits remain. Debug APKs built on separate hosted runners may be signed by different keys; back up and verify compatibility before installing, and never uninstall just to bypass a signing mismatch.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.
