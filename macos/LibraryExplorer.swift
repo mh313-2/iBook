@@ -1,0 +1,481 @@
+import AppKit
+import SwiftUI
+
+// Local organization only: stable book IDs are references, never duplicated content.
+struct ExplorerFolder: Codable, Identifiable, Equatable {
+    let id: String
+    var name: String
+    var parent: String?
+}
+struct ExplorerOrganization: Codable, Equatable {
+    var folders: [ExplorerFolder] = []
+    var bookFolders: [String:String] = [:]
+    var favorites: Set<String> = []
+    func validated() throws -> ExplorerOrganization {
+        let ids = Set(folders.map(\.id))
+        guard folders.count <= 5000, ids.count == folders.count,
+              bookFolders.count <= 3000, bookFolders.values.allSatisfy({ids.contains($0)}),
+              favorites.isSubset(of: ids) else { throw ExplorerIssue("Invalid folder references") }
+        let map = Dictionary(uniqueKeysWithValues: folders.map {($0.id,$0)})
+        var siblings = Set<String>()
+        for f in folders {
+            guard UUID(uuidString:f.id) != nil, !f.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  f.name.count <= 160, !f.name.contains("/"), f.parent == nil || ids.contains(f.parent!) else {
+                throw ExplorerIssue("Invalid folder")
+            }
+            let key = (f.parent ?? "root") + "\u{0}" + f.name.folding(options:[.caseInsensitive,.diacriticInsensitive],locale:.current)
+            guard siblings.insert(key).inserted else { throw ExplorerIssue("A folder with that name already exists here") }
+            var seen = Set([f.id]); var cursor = f.parent
+            while let id = cursor {
+                guard seen.insert(id).inserted, seen.count <= 128 else { throw ExplorerIssue("Folder nesting would create a cycle or exceed 128 levels") }
+                cursor = map[id]?.parent
+            }
+        }
+        return self
+    }
+}
+struct ExplorerIssue: Error, LocalizedError, Identifiable {
+    let id = UUID()
+    let message: String
+    init(_ message: String){self.message=message}
+    var errorDescription: String? {message}
+}
+private func writeOrganization(_ value: ExplorerOrganization, to url: URL) throws {
+    _ = try value.validated()
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys,.prettyPrinted]
+    let data = try encoder.encode(value)
+    guard data.count <= 4*1024*1024 else {throw ExplorerIssue("Organization is too large")}
+    try data.write(to:url,options:.atomic)
+}
+func explorerSelfTest() throws {
+    let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+    defer {try? FileManager.default.removeItem(at:root)}
+    let a=ExplorerFolder(id:UUID().uuidString,name:"Engineering",parent:nil)
+    let b=ExplorerFolder(id:UUID().uuidString,name:"Signals",parent:a.id)
+    let initial=ExplorerOrganization(folders:[a,b],bookFolders:["dsp":b.id],favorites:[a.id])
+    let url=root.appendingPathComponent("collections.json")
+    try writeOrganization(initial,to:url)
+    let saved=try Data(contentsOf:url)
+    guard try JSONDecoder().decode(ExplorerOrganization.self,from:saved)==initial else {throw ExplorerIssue("Collection round trip failed")}
+    var invalid=initial;invalid.folders[0].parent=b.id
+    var rejected=false
+    do {try writeOrganization(invalid,to:url)} catch {rejected=true}
+    guard rejected, try Data(contentsOf:url)==saved else {throw ExplorerIssue("Cycle test failed")}
+    invalid=initial;invalid.folders.append(ExplorerFolder(id:UUID().uuidString,name:"engineering",parent:nil))
+    rejected=false
+    do {try writeOrganization(invalid,to:url)} catch {rejected=true}
+    guard rejected, try Data(contentsOf:url)==saved else {throw ExplorerIssue("Duplicate name test failed")}
+    invalid=initial;invalid.bookFolders["dsp"]="missing"
+    rejected=false
+    do {try writeOrganization(invalid,to:url)} catch {rejected=true}
+    guard rejected, try Data(contentsOf:url)==saved else {throw ExplorerIssue("Dangling reference test failed")}
+    print("PASS: nested collections, stable book references, favorites, cycle rejection, duplicate names, dangling references, atomic persistence")
+}
+
+private struct ExplorerBook: Identifiable {
+    let id: String
+    let title: String
+    let chapters: Int
+    let lessons: Int
+}
+private enum ExplorerLocation: Equatable {
+    case library, folder(String), favorites, archive(URL)
+}
+private struct ExplorerItem: Identifiable {
+    enum Kind {case folder, book, directory, document}
+    let id: String
+    let name: String
+    let detail: String
+    let kind: Kind
+    var folderID: String? = nil
+    var bookID: String? = nil
+    var url: URL? = nil
+    var bytes: Int64 = 0
+    var symbol: String {
+        switch kind {
+        case .folder,.directory:return "folder.fill"
+        case .book:return "book.closed.fill"
+        case .document:return url?.pathExtension.lowercased()=="pdf" ? "doc.richtext" : "doc.text"
+        }
+    }
+    var isFolder: Bool {kind == .folder || kind == .directory}
+}
+private struct ExplorerEdit: Identifiable {
+    enum Kind {case newFolder, rename, moveFolder, moveBook}
+    let id=UUID()
+    let kind:Kind
+    var target:String?=nil
+    var name:String=""
+    var destination:String=""
+    var title:String {
+        switch kind {case .newFolder:return "New Folder";case .rename:return "Rename Folder";case .moveFolder:return "Move Folder";case .moveBook:return "Move Book"}
+    }
+    var moving:Bool {kind == .moveFolder || kind == .moveBook}
+}
+
+private final class ExplorerModel: ObservableObject {
+    let root: URL
+    let openBook: (String)->Void
+    @Published var organization=ExplorerOrganization()
+    @Published var books:[ExplorerBook]=[]
+    @Published var location:ExplorerLocation = .library
+    @Published var archiveRoot:URL?
+    @Published var diskItems:[ExplorerItem]=[]
+    @Published var query=""
+    @Published var grid=UserDefaults.standard.bool(forKey:"explorerGrid")
+    @Published var sort="Name"
+    @Published var issue:ExplorerIssue?
+    @Published var edit:ExplorerEdit?
+    @Published var writable=true
+    @Published var back:[ExplorerLocation]=[]
+    @Published var forward:[ExplorerLocation]=[]
+    @Published var selectedID:String?
+    private let supported:Set<String>=["pdf","epub","txt","md","rtf","rtfd","html","htm","docx","pptx","xlsx","png","jpg","jpeg","webp","gif","csv"]
+    init(root:URL,openBook:@escaping(String)->Void) {
+        self.root=root;self.openBook=openBook
+        let file=root.appendingPathComponent("collections.json")
+        if FileManager.default.fileExists(atPath:file.path) {
+            do {
+                let data=try Data(contentsOf:file)
+                guard data.count<=4*1024*1024 else {throw ExplorerIssue("Collections file is too large")}
+                organization=try JSONDecoder().decode(ExplorerOrganization.self,from:data).validated()
+            } catch {writable=false;issue=ExplorerIssue("Collections could not be loaded. The original file is preserved: "+error.localizedDescription)}
+        }
+        refreshBooks()
+    }
+    func refreshBooks() {
+        do {
+            let data=try Data(contentsOf:root.appendingPathComponent("state.json"))
+            guard data.count<=12*1024*1024,let state=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  let lib=state["lib"] as? [String:Any],let source=lib["books"] as? [[String:Any]] else {throw ExplorerIssue("Saved library is unavailable")}
+            books=source.compactMap {b in
+                guard let id=b["id"] as? String,let title=b["title"] as? String,let chapters=b["chapters"] as? [[String:Any]] else{return nil}
+                return ExplorerBook(id:id,title:title,chapters:chapters.count,lessons:chapters.reduce(0){$0+($1["lessons"] as? [[String:Any]] ?? []).count})
+            }
+        } catch {issue=ExplorerIssue("Could not read the last saved iBook library: "+error.localizedDescription)}
+    }
+    func folder(_ id:String)->ExplorerFolder? {organization.folders.first{$0.id==id}}
+    var currentParent:String? {if case .folder(let id)=location{return id};return nil}
+    var inCollections:Bool {switch location {case .library,.folder:return true;default:return false}}
+    var isArchive:Bool {if case .archive=location{return true};return false}
+    func folderPath(_ id:String?)->String {
+        var result:[String]=[];var cursor=id;var seen=Set<String>()
+        while let i=cursor,seen.insert(i).inserted,let f=folder(i) {result.insert(f.name,at:0);cursor=f.parent}
+        return (["Library"]+result).joined(separator:" / ")
+    }
+    var title:String {
+        switch location {
+        case .library:return "Library"
+        case .folder(let id):return folder(id)?.name ?? "Library"
+        case .favorites:return "Favorites"
+        case .archive(let url):return url.lastPathComponent
+        }
+    }
+    var path:String {
+        switch location {
+        case .library:return "Library"
+        case .folder(let id):return folderPath(id)
+        case .favorites:return "Favorites"
+        case .archive(let url):
+            guard let base=archiveRoot else{return url.lastPathComponent}
+            let suffix=url.pathComponents.dropFirst(base.pathComponents.count)
+            return ([base.lastPathComponent]+suffix).joined(separator:" / ")
+        }
+    }
+    func go(_ next:ExplorerLocation){
+        if next==location{return}
+        back.append(location);forward=[];activate(next)
+    }
+    func activate(_ next:ExplorerLocation){
+        location=next;query="";selectedID=nil
+        if case .archive(let url)=next {loadDisk(url)}
+    }
+    func goBack(){guard let next=back.popLast() else{return};forward.append(location);activate(next)}
+    func goForward(){guard let next=forward.popLast() else{return};back.append(location);activate(next)}
+    func up(){
+        switch location {
+        case .folder(let id):if let p=folder(id)?.parent{go(.folder(p))}else{go(.library)}
+        case .archive(let url):if url != archiveRoot {go(.archive(url.deletingLastPathComponent()))}
+        case .favorites:go(.library)
+        case .library:break
+        }
+    }
+    func chooseArchive(){
+        let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.allowsMultipleSelection=false
+        panel.message="Choose your existing book folder. iBook browses it read-only and never uploads its contents."
+        guard panel.runModal()==.OK,let url=panel.url else{return}
+        let selected=url.resolvingSymlinksInPath().standardizedFileURL
+        archiveRoot=selected
+        // Remove stale navigation into the former archive.
+        back.removeAll{if case .archive=$0{return true};return false}
+        forward=[]
+        activate(.archive(selected))
+    }
+    private func permitted(_ url:URL)->Bool {
+        guard let base=archiveRoot else{return false}
+        let resolved=url.resolvingSymlinksInPath().standardizedFileURL
+        let components=resolved.pathComponents
+        return components.count>=base.pathComponents.count && Array(components.prefix(base.pathComponents.count))==base.pathComponents
+    }
+    func loadDisk(_ url:URL){
+        diskItems=[]
+        guard permitted(url) else {issue=ExplorerIssue("Folder is outside the chosen archive");return}
+        do {
+            let keys:Set<URLResourceKey>=[.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey,.fileSizeKey]
+            let urls=try FileManager.default.contentsOfDirectory(at:url,includingPropertiesForKeys:Array(keys),options:[.skipsHiddenFiles,.skipsPackageDescendants])
+            var result:[ExplorerItem]=[]
+            for child in urls {
+                guard let values=try? child.resourceValues(forKeys:keys), values.isSymbolicLink != true, values.isPackage != true,permitted(child) else{continue}
+                if values.isDirectory == true {
+                    result.append(ExplorerItem(id:"disk:"+child.path,name:child.lastPathComponent,detail:"Folder",kind:.directory,url:child))
+                } else if values.isRegularFile == true && supported.contains(child.pathExtension.lowercased()){
+                    let bytes=Int64(values.fileSize ?? 0)
+                    result.append(ExplorerItem(id:"disk:"+child.path,name:child.lastPathComponent,detail:child.pathExtension.uppercased()+" · "+ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file),kind:.document,url:child,bytes:bytes))
+                }
+            }
+            diskItems=result
+        }catch{issue=ExplorerIssue("Cannot read this folder: "+error.localizedDescription)}
+    }
+    var items:[ExplorerItem] {
+        let q=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        let searching = !q.isEmpty
+        var result:[ExplorerItem]=[]
+        if isArchive {result=diskItems}
+        else {
+            let folders:[ExplorerFolder]
+            if location == .favorites {folders=organization.folders.filter{organization.favorites.contains($0.id)}}
+            else if searching {folders=organization.folders}
+            else {folders=organization.folders.filter{$0.parent==currentParent}}
+            result=folders.map{f in
+                let childCount=organization.folders.filter{$0.parent==f.id}.count+books.filter{organization.bookFolders[$0.id]==f.id}.count
+                return ExplorerItem(id:"folder:"+f.id,name:f.name,detail:searching ? folderPath(f.parent) : "\(childCount) items",kind:.folder,folderID:f.id)
+            }
+            if location != .favorites {
+                let shown=searching ? books : books.filter{organization.bookFolders[$0.id]==currentParent}
+                result += shown.map{b in ExplorerItem(id:"book:"+b.id,name:b.title,detail:searching ? folderPath(organization.bookFolders[b.id]) : "\(b.chapters) chapters · \(b.lessons) lessons",kind:.book,bookID:b.id)}
+            }
+        }
+        if searching {result=result.filter{($0.name+" "+$0.detail).localizedCaseInsensitiveContains(q)}}
+        return result.sorted {a,b in
+            if a.isFolder != b.isFolder{return a.isFolder}
+            if sort=="Size" && a.bytes != b.bytes{return a.bytes>b.bytes}
+            if sort=="Kind" && a.symbol != b.symbol{return a.symbol<b.symbol}
+            let order=a.name.localizedStandardCompare(b.name)
+            return order == .orderedSame ? a.id<b.id : order == .orderedAscending
+        }
+    }
+    func open(_ item:ExplorerItem){
+        switch item.kind {
+        case .folder:if let id=item.folderID{go(.folder(id))}
+        case .book:if let id=item.bookID{openBook(id)}
+        case .directory:if let url=item.url,permitted(url){go(.archive(url))}
+        case .document:
+            guard let url=item.url,permitted(url),supported.contains(url.pathExtension.lowercased()),
+                  let v=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey]),v.isRegularFile==true,v.isSymbolicLink != true,v.isPackage != true else{return}
+            // Open only an explicitly selected supported document, never applications or scripts.
+            if !NSWorkspace.shared.open(url){issue=ExplorerIssue("No application could open this document")}
+        }
+    }
+    func reveal(_ item:ExplorerItem){if let url=item.url,permitted(url){NSWorkspace.shared.activateFileViewerSelecting([url])}}
+    func save(_ next:ExplorerOrganization){
+        guard writable else {issue=ExplorerIssue("Collections are read-only until the original file is repaired");return}
+        do {try writeOrganization(next,to:root.appendingPathComponent("collections.json"));organization=next}
+        catch {issue=ExplorerIssue(error.localizedDescription)}
+    }
+    func create(){guard inCollections else{return};edit=ExplorerEdit(kind:.newFolder)}
+    func rename(_ id:String){guard let f=folder(id) else{return};edit=ExplorerEdit(kind:.rename,target:id,name:f.name)}
+    func move(_ item:ExplorerItem){
+        if let id=item.folderID {edit=ExplorerEdit(kind:.moveFolder,target:id,destination:folder(id)?.parent ?? "")}
+        if let id=item.bookID {edit=ExplorerEdit(kind:.moveBook,target:id,destination:organization.bookFolders[id] ?? "")}
+    }
+    func submit(_ form:ExplorerEdit){
+        var next=organization
+        let name=form.name.trimmingCharacters(in:.whitespacesAndNewlines)
+        let dest=form.destination.isEmpty ? nil : form.destination
+        switch form.kind {
+        case .newFolder:next.folders.append(ExplorerFolder(id:UUID().uuidString,name:name,parent:currentParent))
+        case .rename:if let i=next.folders.firstIndex(where:{$0.id==form.target}){next.folders[i].name=name}
+        case .moveFolder:if let i=next.folders.firstIndex(where:{$0.id==form.target}){next.folders[i].parent=dest}
+        case .moveBook:if let id=form.target{next.bookFolders[id]=dest}
+        }
+        edit=nil;save(next)
+    }
+    func toggleFavorite(_ id:String){
+        var next=organization
+        if next.favorites.contains(id){next.favorites.remove(id)}else{next.favorites.insert(id)}
+        save(next)
+    }
+    func removeEmpty(_ id:String){
+        guard !organization.folders.contains(where:{$0.parent==id}),!organization.bookFolders.values.contains(id) else {issue=ExplorerIssue("Move the contents out of this folder first");return}
+        let alert=NSAlert();alert.messageText="Remove empty collection?";alert.informativeText="No books or original files will be deleted."
+        alert.addButton(withTitle:"Remove");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal()==.alertFirstButtonReturn else{return}
+        var next=organization;next.folders.removeAll{$0.id==id};next.favorites.remove(id);save(next)
+        if location == .folder(id){activate(.library)}
+        back.removeAll{$0 == .folder(id)};forward.removeAll{$0 == .folder(id)}
+    }
+    func refresh(){refreshBooks();if case .archive(let url)=location{loadDisk(url)}}
+    func setGrid(_ value:Bool){grid=value;UserDefaults.standard.set(value,forKey:"explorerGrid")}
+}
+
+private struct ExplorerEditView:View {
+    @ObservedObject var model:ExplorerModel
+    @State var form:ExplorerEdit
+    var body:some View {
+        VStack(alignment:.leading,spacing:18){
+            Text(form.title).font(.title2).fontWeight(.semibold)
+            if form.moving {
+                Picker("Destination",selection:$form.destination){
+                    Text("Library").tag("")
+                    ForEach(model.organization.folders.sorted{model.folderPath($0.id)<model.folderPath($1.id)}){f in
+                        Text(model.folderPath(f.id)).tag(f.id)
+                    }
+                }.frame(maxWidth:.infinity)
+                Text("Books stay in the same GitHub library; only their local collection changes.").font(.caption).foregroundColor(.secondary)
+            }else{TextField("Folder name",text:$form.name).textFieldStyle(.roundedBorder)}
+            HStack{Spacer();Button("Cancel"){model.edit=nil}.keyboardShortcut(.cancelAction);Button(form.moving ? "Move":"Save"){model.submit(form)}.keyboardShortcut(.defaultAction)}
+        }.padding(24).frame(width:480)
+    }
+}
+private struct ExplorerView:View {
+    @ObservedObject var model:ExplorerModel
+    private let mint=Color(red:0.25,green:0.82,blue:0.58)
+    private var selected:ExplorerItem? {model.items.first{$0.id==model.selectedID}}
+    private func sidebarRow(_ title:String,_ icon:String,_ active:Bool,_ action:@escaping()->Void)->some View {
+        Button(action:action){
+            HStack(spacing:10){Image(systemName:icon).frame(width:20);Text(title).lineLimit(1);Spacer()}
+                .padding(.vertical,9).padding(.horizontal,12)
+                .background(RoundedRectangle(cornerRadius:8).fill(active ? mint.opacity(0.17):Color.clear))
+                .foregroundColor(active ? mint:Color.primary)
+        }.buttonStyle(.plain)
+    }
+    private var sidebar:some View {
+        VStack(alignment:.leading,spacing:5){
+            Text("iBook").font(.system(size:23,weight:.semibold)).padding(.horizontal,12).padding(.bottom,18)
+            Text("LIBRARY").font(.caption2).fontWeight(.semibold).foregroundColor(.secondary).padding(.horizontal,12)
+            sidebarRow("Collections","folder",model.location == .library){model.go(.library)}
+            sidebarRow("Favorites","star",model.location == .favorites){model.go(.favorites)}
+            ForEach(model.organization.folders.filter{$0.parent==nil}.sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}){f in
+                sidebarRow(f.name,"folder",model.location == .folder(f.id)){model.go(.folder(f.id))}
+            }
+            Divider().padding(.vertical,14)
+            Text("LOCATIONS").font(.caption2).fontWeight(.semibold).foregroundColor(.secondary).padding(.horizontal,12)
+            sidebarRow(model.archiveRoot?.lastPathComponent ?? "Choose Archive…","externaldrive",model.isArchive){
+                if let url=model.archiveRoot{model.go(.archive(url))}else{model.chooseArchive()}
+            }
+            if model.archiveRoot != nil {sidebarRow("Change Archive…","folder.badge.plus",false){model.chooseArchive()}}
+            Spacer()
+            Text("Local organization\nOriginal files stay untouched.").font(.caption).foregroundColor(.secondary).padding(12)
+        }.padding(12).frame(width:222).frame(maxHeight:.infinity).background(.thinMaterial)
+    }
+    private func toolbarButton(_ symbol:String,_ help:String,_ action:@escaping()->Void)->some View {
+        Button(action:action){Image(systemName:symbol).frame(width:25,height:24)}.buttonStyle(.borderless).help(help)
+    }
+    private var toolbar:some View {
+        HStack(spacing:10){
+            toolbarButton("chevron.left","Back"){model.goBack()}.disabled(model.back.isEmpty)
+            toolbarButton("chevron.right","Forward"){model.goForward()}.disabled(model.forward.isEmpty)
+            toolbarButton("arrow.up","Parent folder"){model.up()}
+            Divider().frame(height:20)
+            toolbarButton("folder.badge.plus","New collection"){model.create()}.disabled(!model.inCollections || !model.writable)
+            toolbarButton("arrow.clockwise","Refresh"){model.refresh()}
+            Spacer()
+            toolbarButton("list.bullet","List view"){model.setGrid(false)}.foregroundColor(!model.grid ? mint:.primary)
+            toolbarButton("square.grid.2x2","Icon view"){model.setGrid(true)}.foregroundColor(model.grid ? mint:.primary)
+            Picker("Sort",selection:$model.sort){Text("Name").tag("Name");Text("Kind").tag("Kind");Text("Size").tag("Size")}.labelsHidden().frame(width:100)
+            TextField(model.isArchive ? "Search this folder":"Search collections and books",text:$model.query).textFieldStyle(.roundedBorder).frame(minWidth:100,idealWidth:200,maxWidth:220)
+        }.padding(16)
+    }
+    @ViewBuilder private func context(_ item:ExplorerItem)->some View {
+        Button("Open"){model.open(item)}
+        if let id=item.folderID {
+            Divider()
+            Button("Rename…"){model.rename(id)}.disabled(!model.writable)
+            Button("Move…"){model.move(item)}.disabled(!model.writable)
+            Button(model.organization.favorites.contains(id) ? "Remove from Favorites":"Add to Favorites"){model.toggleFavorite(id)}.disabled(!model.writable)
+            Button("Remove Empty Folder"){model.removeEmpty(id)}.disabled(!model.writable)
+        }
+        if item.bookID != nil{Button("Move to Folder…"){model.move(item)}.disabled(!model.writable)}
+        if item.url != nil{Button("Show in Finder"){model.reveal(item)}}
+    }
+    private func tile(_ item:ExplorerItem)->some View {
+        VStack(spacing:9){
+            Image(systemName:item.symbol).font(.system(size:38,weight:.light)).foregroundColor(item.isFolder ? mint:Color.secondary)
+            Text(item.name).font(.system(size:13,weight:.medium)).lineLimit(2).multilineTextAlignment(.center)
+            Text(item.detail).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+        }.frame(maxWidth:.infinity,minHeight:120).padding(8)
+            .background(RoundedRectangle(cornerRadius:12).fill(model.selectedID==item.id ? mint.opacity(0.14):Color.primary.opacity(0.035)))
+            .contentShape(Rectangle())
+            .onTapGesture(count:2){model.open(item)}
+            .onTapGesture{model.selectedID=item.id}
+            .contextMenu{context(item)}
+            .accessibilityLabel(item.name).accessibilityAddTraits(.isButton).accessibilityAction{model.open(item)}
+    }
+    private func row(_ item:ExplorerItem)->some View {
+        HStack(spacing:12){
+            Image(systemName:item.symbol).font(.system(size:19)).foregroundColor(item.isFolder ? mint:Color.secondary).frame(width:30)
+            Text(item.name).font(.system(size:13,weight:.medium)).lineLimit(1)
+            Spacer()
+            Text(item.detail).font(.caption).foregroundColor(.secondary).lineLimit(1)
+            Image(systemName:"chevron.right").font(.caption2).foregroundColor(.secondary)
+        }.padding(.horizontal,12).padding(.vertical,11)
+            .background(RoundedRectangle(cornerRadius:7).fill(model.selectedID==item.id ? mint.opacity(0.14):Color.clear))
+            .contentShape(Rectangle())
+            .onTapGesture(count:2){model.open(item)}
+            .onTapGesture{model.selectedID=item.id}
+            .contextMenu{context(item)}
+            .accessibilityLabel(item.name).accessibilityAddTraits(.isButton).accessibilityAction{model.open(item)}
+    }
+    var body:some View {
+        HStack(spacing:0){
+            ScrollView{sidebar}.frame(width:222)
+            Divider()
+            VStack(alignment:.leading,spacing:0){
+                toolbar
+                Divider()
+                VStack(alignment:.leading,spacing:6){
+                    Text(model.title).font(.system(size:29,weight:.semibold))
+                    Text(model.path).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                }.padding(.horizontal,24).padding(.vertical,20)
+                if model.items.isEmpty {
+                    Spacer()
+                    VStack(spacing:12){Image(systemName:model.query.isEmpty ? "folder":"magnifyingglass").font(.system(size:44,weight:.light)).foregroundColor(.secondary);Text(model.query.isEmpty ? "Nothing here yet":"No matching items").font(.headline);if model.inCollections && model.query.isEmpty{Button("New Folder"){model.create()}.disabled(!model.writable)}}
+                        .frame(maxWidth:.infinity)
+                    Spacer()
+                }else{
+                    ScrollView{
+                        if model.grid {LazyVGrid(columns:[GridItem(.adaptive(minimum:132),spacing:12)],spacing:12){ForEach(model.items){tile($0)}}}
+                        else{LazyVStack(spacing:2){ForEach(model.items){row($0)}}}
+                    }.padding(.horizontal,20)
+                }
+                Divider()
+                HStack{
+                    Text("\(model.items.count) items").font(.caption).foregroundColor(.secondary)
+                    Spacer()
+                    if let item=selected{Text(item.name).font(.caption).lineLimit(1);Button("Open"){model.open(item)}.keyboardShortcut(.defaultAction)}
+                    if model.isArchive{Text("Read-only archive").font(.caption).foregroundColor(.secondary)}
+                }.padding(14)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(nsColor:.windowBackgroundColor))
+        }.frame(minWidth:700,minHeight:480)
+         .sheet(item:$model.edit){edit in ExplorerEditView(model:model,form:edit)}
+         .alert(item:$model.issue){issue in Alert(title:Text("Library Explorer"),message:Text(issue.message),dismissButton:.default(Text("OK")))}
+    }
+}
+final class LibraryExplorer {
+    private let model:ExplorerModel
+    private let window:NSWindow
+    init(root:URL,openBook:@escaping(String)->Void){
+        model=ExplorerModel(root:root,openBook:openBook)
+        window=NSWindow(contentRect:NSRect(x:0,y:0,width:1040,height:680),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+        window.title="Library Explorer"
+        window.isReleasedWhenClosed=false
+        window.contentViewController=NSHostingController(rootView:ExplorerView(model:model))
+        window.minSize=NSSize(width:700,height:480)
+        window.center()
+        window.setFrameAutosaveName("iBookLibraryExplorer")
+    }
+    func show(appearance:NSAppearance?){model.refresh();window.appearance=appearance;window.makeKeyAndOrderFront(nil)}
+    func hide(){window.orderOut(nil)}
+}
