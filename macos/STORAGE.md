@@ -60,3 +60,6 @@ The existing workspace gains a Search Knowledge location and magnifier in the ta
 
 ## macOS 1.15.1 — physical Explorer search
 The existing physical-folder search field now searches the selected archive recursively by default, with optional current-folder-plus-descendants scope. A cancellable background metadata scan matches file/folder names and relative paths, including regular files of any extension. Normal folder browsing also shows regular files of any extension; unknown types reveal in Finder instead of being executed. Hidden items, symlinks, aliases, and package directories remain excluded. Scan bounds: 100,000 inspected entries, 128 folder levels, 1,000 displayed results, with explicit partial-scan warnings and total match count. Search never opens file content and is independent of the semantic knowledge index. No Android changes.
+
+## macOS 1.15.2 — precise name matching
+Physical Explorer search matches only the item's own name, not inherited ancestor path text. Paths remain visible for context; traversal continues through nonmatching folders. Both archive and subtree scopes retain their recursive behavior. Added regression reproducing a Control folder containing unrelated DSP and Signals items alongside a genuinely matching Optimal Control document. No other UI or content changes.

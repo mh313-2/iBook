@@ -158,7 +158,8 @@ private struct ExplorerFileSearch {
                             pending.append((url,depth+1))
                         }else if v.isRegularFile != true{continue}
                         let relative=url.pathComponents.dropFirst(base.pathComponents.count).joined(separator:" / ")
-                        let text=ArchiveKnowledgeEntry.normalized(url.lastPathComponent+" "+relative)
+                        // Match the item itself, never inherit a match from its ancestors.
+                        let text=ArchiveKnowledgeEntry.normalized(url.lastPathComponent)
                         guard terms.allSatisfy({text.contains($0)}) else{continue}
                         result.total+=1
                         if result.items.count<maxResults{
@@ -1055,7 +1056,7 @@ private struct ExplorerView:View {
                 }.padding(.horizontal,24).padding(.vertical,20)
                 if model.isFileSearch {
                     HStack(spacing:10){
-                        Text("Search in").font(.caption).foregroundColor(.secondary)
+                        Text("Search names in").font(.caption).foregroundColor(.secondary)
                         Picker("Search scope",selection:$model.fileSearchScope){Text("Entire Archive").tag("Archive");Text("This folder and subfolders").tag("This folder")}.labelsHidden().fixedSize()
                         Spacer()
                         if model.fileSearching{ProgressView().controlSize(.small);Text("Searching…").font(.caption).foregroundColor(.secondary)}
@@ -1329,9 +1330,21 @@ func recursiveFileSearchSelfTest()throws{
     guard local.complete,local.total==1,local.items.first?.url==leaf else{throw ExplorerIssue("Current subtree search failed")}
     let folder=ExplorerFileSearch.search(archive:base,scope:base,query:"cafe")
     guard folder.items.contains(where:{$0.isFolder && $0.url==nested}) else{throw ExplorerIssue("Nested folder search failed")}
+    guard folder.total==1 else{throw ExplorerIssue("Ancestor name leaked into descendant search results")}
+    let control=base.appendingPathComponent("Control",isDirectory:true)
+    let unrelated=control.appendingPathComponent("DSP",isDirectory:true)
+    try fm.createDirectory(at:unrelated,withIntermediateDirectories:true)
+    try Data("Unrelated".utf8).write(to:unrelated.appendingPathComponent("Signals.pdf"))
+    let relevant=unrelated.appendingPathComponent("Optimal Control.pdf")
+    try Data("Matching".utf8).write(to:relevant)
+    let controlMatches=ExplorerFileSearch.search(archive:base,scope:base,query:"control")
+    guard controlMatches.complete,controlMatches.total==2,
+          Set(controlMatches.items.map(\.url))==Set([Optional(control),Optional(relevant)]) else{throw ExplorerIssue("Search must match each item's own name, not the enclosing path")}
+    let childMatches=ExplorerFileSearch.search(archive:base,scope:control,query:"signals")
+    guard childMatches.total==1,childMatches.items.first?.name=="Signals.pdf" else{throw ExplorerIssue("Recursive search stopped at a nonmatching folder")}
     let capped=ExplorerFileSearch.search(archive:base,scope:base,query:"laplace",maxVisited:1)
     guard !capped.complete,!capped.issues.isEmpty else{throw ExplorerIssue("Incomplete search not reported")}
     let forbidden=ExplorerFileSearch.search(archive:base,scope:outside,query:"laplace")
     guard !forbidden.complete,forbidden.items.isEmpty else{throw ExplorerIssue("Search escaped archive")}
-    print("PASS: recursive physical file search, all regular file types, nested folders, archive and subtree scopes, path display, partial scan reporting and link/package exclusions")
+    print("PASS: recursive physical file search, all regular file types, nested folders, archive and subtree scopes, path display, name-only matching without ancestor false positives, partial scan reporting and link/package exclusions")
 }
