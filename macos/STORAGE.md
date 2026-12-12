@@ -23,3 +23,6 @@ GitHub stores a manifest and individual book documents, not an ever-growing aggr
 
 ## Unified reader (1.6)
 The standalone document window uses a generated variant of the same bundled Mac interface instead of a separate basic reader. The current document is supplied as encoded validated JSON; only that book is present. No native bridge is registered; lesson sandbox and CSP remain in place. Document mutation is rejected, AI Studio and import/restore controls are removed, and navigation state lives in memory for the window session. The native menu routes supported navigation commands to the focused document window. Existing synchronized main-reader state and on-disk document bytes are unaffected. Persistent per-document history, live open-document reload, editing and Android migration remain future work.
+
+## Local creation (1.6.1)
+Physical archive folders expose Add iBook: create a new stable identity, embed an HTML lesson, import a portable document, or place a shared book. Creation validates the destination and refuses overwrite, keeps existing content unchanged, and never publishes private files. Local-only books are not enrolled in managed GitHub synchronization.

@@ -39,6 +39,9 @@ In Explorer → All iBook Files, right-click a uniquely identified file matching
 ## Unified reader (1.6)
 Opening an .ibook from Finder or Explorer now uses the same graph, navigation, search, tab overview, quick switcher and immersive lesson UI as the main reader. Each standalone window is isolated, read-only, and scoped to one book; it has no native bridge or shared-library synchronization controls. Tabs, history and theme are session-local. Reopen the document to read a new file revision. The build generates the document interface from the shared Mac interface, validates both JavaScript bundles and checks the packaged resources. Manual WebKit UI testing is still required.
 
+## Local book creation (1.6.1)
+In Explorer, choose your archive, navigate to any real folder and use Add iBook. New iBook creates a local document with a new permanent ID and an empty first chapter; New iBook from HTML embeds an existing UTF-8 self-contained HTML lesson (up to 512 KiB). Import iBook File copies a validated existing document with its original ID, and Save from Shared Library places an existing shared book. These actions write a real .ibook file to the displayed folder with no overwrite, refresh the folder and index, and do not upload or automatically link the file. Imported duplicates remain subject to duplicate-ID protection. Standalone documents remain read-only in the reader; editing additional chapters and lessons is not yet implemented.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.

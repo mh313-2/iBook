@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Local organization only: stable book IDs are references, never duplicated content.
 struct ExplorerFolder: Codable, Identifiable, Equatable {
@@ -393,7 +394,73 @@ private final class ExplorerModel: ObservableObject {
     }
     func beginPlacement(_ id:String){
         placementBook=id
+        if isArchive{return}
         if let base=archiveRoot {go(.archive(base))}else{chooseArchive()}
+    }
+    private func completedCreation(_ url:URL){
+        let parent=url.deletingLastPathComponent()
+        go(.archive(parent))
+        loadDisk(parent)
+        selectedID="disk:"+url.path
+        scanGeneration += 1;indexing=false;scanArchive()
+    }
+    private func createLocal(_ document:IBookDocument,in folder:URL) throws {
+        guard let base=archiveRoot else{throw ExplorerIssue("Choose your archive first")}
+        let url=try document.createIn(folder:folder,archive:base)
+        completedCreation(url)
+    }
+    func newLocalBook(fromHTML:Bool=false){
+        guard case .archive(let folder)=location,permitted(folder) else{return}
+        do{
+            var html:String?
+            var lessonTitle="Introduction"
+            if fromHTML {
+                let panel=NSOpenPanel()
+                panel.canChooseDirectories=false;panel.canChooseFiles=true;panel.allowsMultipleSelection=false
+                panel.allowedContentTypes=[.html]
+                panel.message="Choose a self-contained HTML lesson. It will be stored inside the new iBook."
+                guard panel.runModal() == .OK,let source=panel.url else{return}
+                let v=try source.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+                guard v.isRegularFile==true,v.isSymbolicLink != true,(v.fileSize ?? Int.max)<=512*1024 else{throw ExplorerIssue("Choose a regular HTML file up to 512 KiB")}
+                let bytes=try Data(contentsOf:source)
+                guard bytes.count<=512*1024,let content=String(data:bytes,encoding:.utf8) else{throw ExplorerIssue("HTML must be UTF-8 and up to 512 KiB")}
+                html=content
+                let name=source.deletingPathExtension().lastPathComponent
+                if !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {lessonTitle=String(name.prefix(80))}
+            }
+            let alert=NSAlert()
+            alert.messageText=fromHTML ? "Create iBook from HTML":"New iBook"
+            alert.informativeText="Create a local .ibook document in "+folder.lastPathComponent+". Nothing is uploaded to GitHub."
+            let field=NSTextField(frame:NSRect(x:0,y:0,width:320,height:24))
+            field.placeholderString="Book title"
+            field.stringValue=fromHTML ? lessonTitle:""
+            alert.accessoryView=field
+            alert.window.initialFirstResponder=field
+            alert.addButton(withTitle:"Create");alert.addButton(withTitle:"Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else{return}
+            let title=field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+            let doc=try IBookDocument.create(title:title,lessonTitle:lessonTitle,html:html)
+            try createLocal(doc,in:folder)
+        }catch{issue=ExplorerIssue(error.localizedDescription)}
+    }
+    func importLocalBook(){
+        guard case .archive(let folder)=location,permitted(folder) else{return}
+        let panel=NSOpenPanel()
+        panel.canChooseDirectories=false;panel.canChooseFiles=true;panel.allowsMultipleSelection=false
+        panel.allowedContentTypes=[UTType(filenameExtension:"ibook") ?? .data]
+        panel.message="Copy an existing iBook into this folder. The original remains unchanged."
+        guard panel.runModal() == .OK,let source=panel.url else{return}
+        do{
+            let doc=try IBookDocument(url:source)
+            try createLocal(doc,in:folder)
+        }catch{issue=ExplorerIssue(error.localizedDescription)}
+    }
+    func placeSharedBook(_ id:String){
+        guard case .archive(let folder)=location,permitted(folder) else{return}
+        refreshBooks()
+        guard let raw=sourceBooks[id] else{issue=ExplorerIssue("Shared book unavailable");return}
+        do{try createLocal(IBookDocument(book:raw),in:folder)}
+        catch{issue=ExplorerIssue(error.localizedDescription)}
     }
     func saveBookHere(){
         guard case .archive(let folder)=location,permitted(folder) else{return}
@@ -401,18 +468,8 @@ private final class ExplorerModel: ObservableObject {
         guard let id=placementBook,let raw=sourceBooks[id] else{issue=ExplorerIssue("Choose an iBook from the Library first.");return}
         do {
             let doc=try IBookDocument(book:raw)
-            let panel=NSSavePanel()
-            panel.directoryURL=folder
-            panel.nameFieldStringValue=IBookDocument.proposedName(doc.title)
-            panel.message="Save a complete offline iBook file in your actual library. Existing files are never overwritten."
-            guard panel.runModal() == .OK,let url=panel.url else{return}
-            guard permitted(url.deletingLastPathComponent()) else{throw ExplorerIssue("Choose a folder inside your selected archive")}
-            try doc.writeNew(to:url)
+            try createLocal(doc,in:folder)
             placementBook=nil
-            go(.archive(url.deletingLastPathComponent()))
-            loadDisk(url.deletingLastPathComponent())
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-            scanGeneration += 1;indexing=false;scanArchive()
         }catch{issue=ExplorerIssue(error.localizedDescription)}
     }
     func reveal(_ item:ExplorerItem){if let url=item.url,permitted(url){NSWorkspace.shared.activateFileViewerSelecting([url])}}
@@ -598,9 +655,25 @@ private struct ExplorerView:View {
                         Button("Save Here…"){model.saveBookHere()}.disabled(!model.isArchive)
                     }.padding(12).background(mint.opacity(0.10))
                 }
-                VStack(alignment:.leading,spacing:6){
-                    Text(model.title).font(.system(size:29,weight:.semibold))
-                    Text(model.path).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                HStack(alignment:.top,spacing:12){
+                    VStack(alignment:.leading,spacing:6){
+                        Text(model.title).font(.system(size:29,weight:.semibold))
+                        Text(model.path).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    if model.isArchive {
+                        Menu {
+                            Button("New iBook…"){model.newLocalBook()}
+                            Button("New iBook from HTML…"){model.newLocalBook(fromHTML:true)}
+                            Button("Import iBook File…"){model.importLocalBook()}
+                            Divider()
+                            Menu("Save from Shared Library"){
+                                ForEach(model.books){book in Button(book.title){model.placeSharedBook(book.id)}}
+                            }.disabled(model.books.isEmpty)
+                        } label: {
+                            Label("Add iBook",systemImage:"plus").font(.system(size:13,weight:.semibold))
+                        }.menuStyle(.borderlessButton).fixedSize()
+                    }
                 }.padding(.horizontal,24).padding(.vertical,20)
                 if model.items.isEmpty {
                     Spacer()

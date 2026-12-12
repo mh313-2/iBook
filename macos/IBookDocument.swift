@@ -35,6 +35,41 @@ struct IBookDocument {
         // No overwrite, including when a similarly named file already exists.
         try data().write(to:url,options:[.withoutOverwriting])
     }
+    static func create(title:String,chapterTitle:String="Chapter 1",lessonTitle:String="Introduction",html:String?=nil) throws -> IBookDocument {
+        func identity()->String {UUID().uuidString.lowercased()}
+        let lessons:[[String:Any]]
+        if let html=html {
+            lessons=[["id":identity(),"title":lessonTitle,"html":html]]
+        }else{lessons=[]}
+        let chapters:[[String:Any]]=[["id":identity(),"title":chapterTitle,"lessons":lessons]]
+        return try IBookDocument(book:["id":identity(),"title":title,"chapters":chapters])
+    }
+    // Store exactly one new document in a real folder. No directory creation,
+    // overwrite, symlink traversal or mutation of any existing document.
+    func createIn(folder:URL,archive:URL) throws -> URL {
+        let base=archive.resolvingSymlinksInPath().standardizedFileURL
+        let target=folder.standardizedFileURL
+        let parts=target.pathComponents
+        let prefix=base.pathComponents
+        guard parts.count>=prefix.count,Array(parts.prefix(prefix.count))==prefix,
+              target.resolvingSymlinksInPath().standardizedFileURL.path==target.path else{
+            throw ExplorerIssue("Choose a real folder inside the selected archive")
+        }
+        var cursor=base
+        for component in parts.dropFirst(prefix.count) {
+            cursor.appendPathComponent(component,isDirectory:true)
+            let v=try cursor.resourceValues(forKeys:[.isDirectoryKey,.isPackageKey,.isSymbolicLinkKey,.isAliasFileKey])
+            guard v.isDirectory==true,v.isPackage != true,v.isSymbolicLink != true,v.isAliasFile != true else{
+                throw ExplorerIssue("Choose a normal folder inside your archive")
+            }
+        }
+        let v=try target.resourceValues(forKeys:[.isDirectoryKey,.isPackageKey,.isSymbolicLinkKey])
+        guard v.isDirectory==true,v.isPackage != true,v.isSymbolicLink != true else{throw ExplorerIssue("Folder unavailable")}
+        let url=target.appendingPathComponent(Self.proposedName(title),isDirectory:false)
+        if FileManager.default.fileExists(atPath:url.path){throw ExplorerIssue("A file named "+url.lastPathComponent+" already exists here. Choose another title or folder.")}
+        try writeNew(to:url)
+        return url
+    }
     static func proposedName(_ title:String)->String {
         let safe=title.components(separatedBy:CharacterSet(charactersIn:"/:\u{0}").union(.controlCharacters)).joined(separator:"-").trimmingCharacters(in:.whitespacesAndNewlines)
         let clean=String(safe.prefix(80))
@@ -64,7 +99,26 @@ func documentSelfTest(seed:URL) throws {
     rejected=false
     do {_=try IBookDocument(data:Data("invalid".utf8))}catch{rejected=true}
     guard rejected else{throw ExplorerIssue("Invalid document accepted")}
-    print("PASS: self-contained book document, round trip, overwrite rejection, Finder-style move and rename, invalid input rejection")
+    let canonical=root.resolvingSymlinksInPath().standardizedFileURL
+    let nested=canonical.appendingPathComponent("Nested folder",isDirectory:true)
+    let html="<!doctype html><title>Example</title><p>Interactive lesson</p>"
+    let created=try IBookDocument.create(title:"New local book",html:html)
+    let createdURL=try created.createIn(folder:nested,archive:canonical)
+    let reread=try IBookDocument(url:createdURL)
+    guard reread.id==created.id,createdURL.lastPathComponent=="New local book.ibook",try reread.data()==created.data() else{throw ExplorerIssue("Local book creation failed")}
+    let second=try IBookDocument.create(title:"New local book")
+    guard second.id != created.id else{throw ExplorerIssue("New document identity reused")}
+    rejected=false
+    do{_=try second.createIn(folder:nested,archive:canonical)}catch{rejected=true}
+    guard rejected,try IBookDocument(url:createdURL).id==created.id else{throw ExplorerIssue("Local creation overwrote existing document")}
+    let outside=canonical.deletingLastPathComponent()
+    rejected=false
+    do{_=try second.createIn(folder:outside,archive:canonical)}catch{rejected=true}
+    guard rejected else{throw ExplorerIssue("Local creation escaped archive")}
+    let blank=try IBookDocument.create(title:"Empty book")
+    let blankURL=try blank.createIn(folder:nested,archive:canonical)
+    guard try IBookDocument(url:blankURL).id==blank.id else{throw ExplorerIssue("Empty book creation failed")}
+    print("PASS: self-contained book document, round trip, overwrite rejection, Finder-style move and rename, invalid input rejection, new local book and HTML lesson creation")
 }
 
 // Standalone document reader: no shared library writes, no native bridge,
