@@ -68,6 +68,34 @@ private func persistState(_ data: Data, in root: URL) throws {
     }
     try data.write(to: state, options: .atomic)
 }
+// Restore only on a fresh launch, before WebKit can issue any saves.
+// The pre-restore copy is independent of the automatic library checkpoint.
+private func recoveryData(_ data: Data) throws -> Data {
+    _ = try checkedState(data)
+    var restored = try object(data)
+    // A restored copy must not be replaced by a remote update before review.
+    restored["github"] = ["paired":false,"repo":repository,"branch":branch,"digest":"","dirty":true]
+    let output = try encode(restored)
+    _ = try checkedState(output)
+    return output
+}
+private func applyPendingRecovery(in root: URL) throws -> Bool {
+    let manager = FileManager.default
+    let pending = root.appendingPathComponent("pending-recovery.json")
+    guard manager.fileExists(atPath: pending.path) else { return false }
+    // Consume the request exactly once. Retain the selected backup even if
+    // an I/O failure prevents restoration, so it can be retried manually.
+    let id = UUID().uuidString
+    let selected = root.appendingPathComponent("selected-recovery-\(id).json")
+    try manager.moveItem(at: pending, to: selected)
+    let data = try recoveryData(Data(contentsOf: selected))
+    let state = root.appendingPathComponent("state.json")
+    if manager.fileExists(atPath: state.path) {
+        try manager.copyItem(at: state, to: root.appendingPathComponent("before-recovery-\(id).json"))
+    }
+    try data.write(to: state, options: .atomic)
+    return true
+}
 private func selfTest(seed: URL) throws {
     let library = try object(Data(contentsOf: seed))
     try validate(library)
@@ -90,7 +118,33 @@ private func selfTest(seed: URL) throws {
     var rejected = false
     do { try persistState(Data("invalid".utf8), in: root) } catch { rejected = true }
     guard rejected, try Data(contentsOf: root.appendingPathComponent("state.json")) == changedState else { throw problem("Invalid save altered valid state") }
-    print("PASS: bundled library, navigation save, library checkpoint, invalid save rejection")
+    // Duplicate IDs must be rejected before any file is changed.
+    var duplicate = library
+    guard var duplicateBooks = duplicate["books"] as? [[String: Any]], let first = duplicateBooks.first else { throw problem("Missing test book") }
+    duplicateBooks.append(first)
+    duplicate["books"] = duplicateBooks
+    rejected = false
+    do { try persistState(try encode(["lib":duplicate]), in: root) } catch { rejected = true }
+    guard rejected, try Data(contentsOf: root.appendingPathComponent("state.json")) == changedState else { throw problem("Duplicate ID altered state") }
+    let pending = root.appendingPathComponent("pending-recovery.json")
+    let restore = try encode(["lib":library,"theme":"dark","github":["paired":true,"digest":"old","dirty":false]])
+    try restore.write(to: pending, options: .atomic)
+    guard try applyPendingRecovery(in: root) else { throw problem("Recovery was not applied") }
+    let restored = try object(Data(contentsOf: root.appendingPathComponent("state.json")))
+    guard let restoredLibrary = restored["lib"] as? [String: Any],
+          try encode(restoredLibrary) == encode(library),
+          restored["theme"] as? String == "dark",
+          let sync = restored["github"] as? [String: Any], sync["paired"] as? Bool == false,
+          sync["dirty"] as? Bool == true else { throw problem("Recovery state mismatch") }
+    let backups = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter {$0.lastPathComponent.hasPrefix("before-recovery-")}
+    guard backups.count == 1, try Data(contentsOf: backups[0]) == changedState else { throw problem("Pre-restore backup mismatch") }
+    guard try !applyPendingRecovery(in: root) else { throw problem("Recovery repeated") }
+    let validRestored = try Data(contentsOf: root.appendingPathComponent("state.json"))
+    try Data("invalid".utf8).write(to: pending, options: .atomic)
+    rejected = false
+    do { _ = try applyPendingRecovery(in: root) } catch { rejected = true }
+    guard rejected, try Data(contentsOf: root.appendingPathComponent("state.json")) == validRestored else { throw problem("Invalid recovery changed state") }
+    print("PASS: bundled library, navigation save, library checkpoint, invalid save rejection, duplicate ID rejection, recovery, pre-restore backup, one-time restore, invalid recovery rejection")
 }
 
 final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
@@ -101,6 +155,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     var snapshot: [String: Any]?
     var checked: Int?
     var lastError: String?
+    var recoveryNotice: String?
     var syncing = false
     var generation = 0
     let session: URLSession = {
@@ -115,8 +170,18 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                             appropriateFor: nil, create: true).appendingPathComponent("iBook", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var recoveryNotice: String?
+        do {
+            if try applyPendingRecovery(in: root) {
+                UserDefaults.standard.set(false, forKey: "publicSyncEnabled")
+                recoveryNotice = "Your recovery backup was restored. GitHub sync is paused; review your library before reconnecting in AI Studio."
+            }
+        } catch {
+            recoveryNotice = "Recovery could not be applied: " + error.localizedDescription + ". Your prior state was not overwritten by an invalid backup. Check the local data folder."
+        }
         enabled = UserDefaults.standard.object(forKey: "publicSyncEnabled") as? Bool ?? true
         super.init()
+        self.recoveryNotice = recoveryNotice
         if let data = try? Data(contentsOf: file("remote.json")), data.count <= maxState,
            let saved = try? object(data), saved["repo"] as? String == repository,
            saved["branch"] as? String == branch,
@@ -319,6 +384,12 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             makeMenus()
             web.loadFileURL(index, allowingReadAccessTo: index.deletingLastPathComponent())
             NSApp.activate(ignoringOtherApps: true)
+            if let notice = bridge.recoveryNotice {
+                let alert = NSAlert()
+                alert.messageText = "iBook Recovery"
+                alert.informativeText = notice
+                alert.beginSheetModal(for: window, completionHandler: nil)
+            }
         } catch {
             NSAlert(error: error).runModal()
             NSApp.terminate(nil)
@@ -379,6 +450,35 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             }
         } catch { NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil) }
     }
+    @objc func importRecovery() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose an iBook recovery backup or local library checkpoint (state JSON)."
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let url = panel.url else { return }
+            do {
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard size > 0, size <= maxState else { throw problem("Recovery file is empty or too large") }
+                let data = try recoveryData(Data(contentsOf: url))
+                let alert = NSAlert()
+                alert.messageText = "Restore this recovery backup?"
+                alert.informativeText = "iBook will quit. On the next launch it will preserve your previous saved state, restore the selected library and saved preferences, and pause GitHub sync until you reconnect."
+                alert.addButton(withTitle: "Restore and Quit")
+                alert.addButton(withTitle: "Cancel")
+                alert.beginSheetModal(for: self.window) { choice in
+                    guard choice == .alertFirstButtonReturn else { return }
+                    do {
+                        let pending = self.bridge.file("pending-recovery.json")
+                        guard !FileManager.default.fileExists(atPath: pending.path) else { throw problem("A recovery is already scheduled. Restart iBook first.") }
+                        try data.write(to: pending, options: .atomic)
+                        NSApp.terminate(nil)
+                    } catch { NSAlert(error: error).beginSheetModal(for: self.window, completionHandler: nil) }
+                }
+            } catch { NSAlert(error: error).beginSheetModal(for: self.window, completionHandler: nil) }
+        }
+    }
     @objc func showLocalData() {
         NSWorkspace.shared.open(bridge.root)
     }
@@ -410,6 +510,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         let fileMenu = NSMenu(title: "File")
         let export = fileMenu.addItem(withTitle: "Export Recovery Backup…", action: #selector(exportRecovery), keyEquivalent: "")
         export.target = self
+        let restore = fileMenu.addItem(withTitle: "Restore Recovery Backup…", action: #selector(importRecovery), keyEquivalent: "")
+        restore.target = self
         let dataItem = fileMenu.addItem(withTitle: "Show Local Data in Finder", action: #selector(showLocalData), keyEquivalent: "")
         dataItem.target = self
         fileItem.submenu = fileMenu

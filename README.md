@@ -13,7 +13,7 @@ Both clients cache the shared library offline. Mac sync runs at launch and while
 
 ## Mac recovery and shortcuts
 
-Version 0.9 adds File → Export Recovery Backup (last saved state JSON), File → Show Local Data in Finder, and a separate automatic `library-checkpoint.json` containing the previous valid state when library content changes. Recovery files are local and may contain private reading history; no automatic upload or automatic restore is performed. The existing explicit backup remains separate.
+Version 0.9 adds File → Export Recovery Backup (last saved state JSON), File → Show Local Data in Finder, and a separate automatic `library-checkpoint.json` containing the previous valid state when library content changes. Recovery files are local and may contain private reading history; no automatic upload is performed. In 1.0, File → Restore Recovery Backup accepts saved state JSON, including the local library checkpoint. After explicit confirmation, iBook quits and applies the restore at the next launch. It retains a separate before-recovery copy and pauses GitHub sync until reconnected. Review local changes before accepting any remote library. The existing explicit backup remains separate.
 
 Use Command-1 through Command-4 for Library, Search, Continue and AI Studio, Command-K for quick switcher, Command-comma for Settings, Command-backslash for sidebar, and Control-Command-F for full screen. Native build self-tests use a temporary directory, not the user's real library.
 
@@ -24,4 +24,4 @@ Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the plat
 - Android: extract `iBook-Android-v0.6.1.zip`; with JDK 17, SDK 35 and Gradle 8.9, run `gradle :app:assembleDebug` in the extracted android directory.
 - macOS: on a Mac with Xcode command-line tools, run `bash macos/build.sh` from the repository root. The script verifies the shared source, builds both architectures, and packages `dist/iBook-macOS-universal.zip`.
 
-Native runtime validation on macOS is pending. The learning library is public; never store credentials or private notes in either repository.
+The 1.0 release candidate adds regression tests for duplicate IDs, invalid saves, one-time restore, preservation of pre-restore state, and archive extraction/signature checks. Manual UI, live sync, and offline acceptance checks are still required. The previous 0.9 release remains available. The learning library is public; never store credentials or private notes in either repository.

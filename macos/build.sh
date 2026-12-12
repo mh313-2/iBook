@@ -75,8 +75,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>iBook</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>iBook.icns</string>
-<key>CFBundleShortVersionString</key><string>0.9.0</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -94,4 +94,15 @@ codesign --force --sign - dist/iBook.app
 codesign --verify --deep --strict dist/iBook.app
 "$app/MacOS/iBook" --self-test "$app/Resources/library.json"
 ditto -c -k --keepParent dist/iBook.app dist/iBook-macOS-universal.zip
+# Test the actual archive that will be distributed, not just the staging app.
+mkdir "$tmp/roundtrip"
+ditto -x -k dist/iBook-macOS-universal.zip "$tmp/roundtrip"
+roundtrip="$tmp/roundtrip/iBook.app/Contents"
+test -x "$roundtrip/MacOS/iBook"
+lipo "$roundtrip/MacOS/iBook" -verify_arch arm64 x86_64
+codesign --verify --deep --strict "$tmp/roundtrip/iBook.app"
+cmp "$app/Resources/index.html" "$roundtrip/Resources/index.html"
+cmp "$app/Resources/library.json" "$roundtrip/Resources/library.json"
+"$roundtrip/MacOS/iBook" --self-test "$roundtrip/Resources/library.json"
+echo "PASS: distributable ZIP extraction, executable permissions, architectures, signature, resources and recovery self-tests"
 shasum -a 256 dist/iBook-macOS-universal.zip > dist/iBook-macOS-universal.zip.sha256
