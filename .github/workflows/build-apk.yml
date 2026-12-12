@@ -1,0 +1,51 @@
+name: Build iBook APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and extract source
+        run: |
+          echo '2a510c79a0b06bec67f0d0d6fb11385de84b86804fa16c1e7e78d8b4b127fc87  iBook-Android-v0.6.1.zip' | sha256sum -c -
+          unzip -q iBook-Android-v0.6.1.zip -d source
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Validate demo library
+        working-directory: source
+        run: python validate_library.py library.json
+      - name: Compile debug APK
+        working-directory: source/android
+        run: gradle --no-daemon :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iBook-debug
+          path: source/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: iBook-debug
+      - name: Publish APK for personal testing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv app-debug.apk iBook-debug.apk
+          gh release create "debug-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" iBook-debug.apk --target "$GITHUB_SHA" --title "iBook 0.6.1 debug build" --notes "Automated debug APK for personal testing. Not a production-signed release." --prerelease
