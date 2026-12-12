@@ -80,8 +80,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>iBook</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>iBook.icns</string>
-<key>CFBundleShortVersionString</key><string>1.1.0</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>1.1.1</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -110,5 +110,7 @@ codesign --verify --deep --strict "$tmp/roundtrip/iBook.app"
 cmp "$app/Resources/index.html" "$roundtrip/Resources/index.html"
 cmp "$app/Resources/library.json" "$roundtrip/Resources/library.json"
 "$roundtrip/MacOS/iBook" --self-test "$roundtrip/Resources/library.json"
+# Native window lifetime regression; no user state or network needed.
+"$roundtrip/MacOS/iBook" --window-self-test
 echo "PASS: distributable ZIP extraction, executable permissions, architectures, signature, resources and recovery self-tests"
 shasum -a 256 dist/iBook-macOS-universal.zip > dist/iBook-macOS-universal.zip.sha256

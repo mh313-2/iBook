@@ -339,6 +339,38 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 }
 
+// App owns this window for its entire lifetime. AppKit must not release it
+// when the red close button is used while another iBook window stays open.
+private func makeReaderWindow() -> NSWindow {
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1050, height: 800),
+                          styleMask: [.titled,.closable,.miniaturizable,.resizable],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    return window
+}
+private func presentReaderWindow(_ window: NSWindow) {
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    window.makeKeyAndOrderFront(nil)
+}
+private func windowSelfTest() throws {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let reader = makeReaderWindow()
+    let other = NSWindow(contentRect:NSRect(x:0,y:0,width:300,height:200),
+                         styleMask:[.titled,.closable],backing:.buffered,defer:false)
+    other.isReleasedWhenClosed = false
+    guard !reader.isReleasedWhenClosed else { throw problem("Reader window must remain owned after close") }
+    presentReaderWindow(reader)
+    other.orderFront(nil)
+    for _ in 0..<3 {
+        reader.close()
+        presentReaderWindow(reader)
+        guard reader.isVisible else { throw problem("Reader window did not reopen") }
+    }
+    reader.orderOut(nil)
+    other.orderOut(nil)
+    print("PASS: reader window survives close and reopen with another window present")
+}
 final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     var window: NSWindow!
     var web: WKWebView!
@@ -374,8 +406,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             web.uiDelegate = self
             bridge.web = web
             bridge.onBrowse = { [weak self] in self?.showExplorer() }
-            window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1050, height: 800),
-                              styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
+            window = makeReaderWindow()
             window.title = "iBook"
             window.collectionBehavior.insert(.fullScreenPrimary)
             let saved = try? object(Data(contentsOf: bridge.file("state.json")))
@@ -406,6 +437,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         web?.evaluateJavaScript("window.folioForeground && window.folioForeground()", completionHandler: nil)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag, let reader = window { presentReaderWindow(reader) }
+        return true
+    }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let frame = navigationAction.targetFrame, let url = navigationAction.request.url else {
@@ -493,9 +528,22 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
                 // Encode the ID as data, not executable JavaScript source.
                 guard let encoded = try? JSONSerialization.data(withJSONObject: [id]),
                       let literal = String(data: encoded, encoding: .utf8) else {return}
-                self.explorer?.hide()
-                self.window.makeKeyAndOrderFront(nil)
-                self.web.evaluateJavaScript("window.folioOpenBook && window.folioOpenBook(\(literal)[0])", completionHandler: nil)
+                // Finish the SwiftUI gesture before switching AppKit windows.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let reader = self.window, let web = self.web else { return }
+                    web.evaluateJavaScript("typeof window.folioOpenBook === 'function' ? (window.folioOpenBook(\(literal)[0]), true) : false") { [weak self] result, error in
+                        guard let self = self else { return }
+                        if error != nil || (result as? Bool) != true {
+                            let alert = NSAlert()
+                            alert.messageText = "The book could not be opened"
+                            alert.informativeText = "Return to the main iBook window and try again. Your collections and library are unchanged."
+                            alert.runModal()
+                            return
+                        }
+                        presentReaderWindow(reader)
+                        self.explorer?.hide()
+                    }
+                }
             }
         }
         explorer?.show(appearance: window.appearance)
@@ -580,6 +628,15 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
     do {
         try selfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try explorerSelfTest()
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+}
+if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--window-self-test" {
+    do {
+        try windowSelfTest()
         exit(0)
     } catch {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
