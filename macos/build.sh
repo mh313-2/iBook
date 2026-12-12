@@ -168,5 +168,6 @@ cmp "$app/Resources/library.json" "$roundtrip/Resources/library.json"
 "$roundtrip/MacOS/iBook" --self-test "$roundtrip/Resources/library.json"
 # Native window lifetime regression; no user state or network needed.
 "$roundtrip/MacOS/iBook" --window-self-test
+"$roundtrip/MacOS/iBook" --recursive-ui-self-test
 echo "PASS: distributable ZIP extraction, executable permissions, architectures, signature, resources and recovery self-tests"
 shasum -a 256 dist/iBook-macOS-universal.zip > dist/iBook-macOS-universal.zip.sha256

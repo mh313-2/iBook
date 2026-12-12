@@ -174,9 +174,9 @@ final class RecursiveDocumentWindow:NSWindowController,WKNavigationDelegate,WKUI
     let web:WKWebView
     let writer:RecursiveWriter
     var onClose:(()->Void)?
-    init(document:RecursiveBook,url:URL,appearance:NSAppearance?)throws{
+    init(document:RecursiveBook,url:URL,appearance:NSAppearance?,testBackupRoot:URL?=nil)throws{
         let support=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("iBook")
-        writer=try RecursiveWriter(url:url,document:document,backupRoot:support.appendingPathComponent("document-edit-backups"))
+        writer=try RecursiveWriter(url:url,document:document,backupRoot:testBackupRoot ?? support.appendingPathComponent("document-edit-backups"))
         let config=WKWebViewConfiguration();config.websiteDataStore = .nonPersistent();config.preferences.javaScriptCanOpenWindowsAutomatically=false
         config.userContentController.addScriptMessageHandler(writer,contentWorld:.page,name:"recursiveSave")
         config.userContentController.addScriptMessageHandler(writer,contentWorld:.page,name:"recursiveRevision")
@@ -274,4 +274,55 @@ func recursiveSelfTest(seed:URL)throws{
         guard copies.count==1,try Data(contentsOf:copies[0])==raw else{throw ExplorerIssue("Upgrade backup missing")}
     }
     print("PASS: recursive depth, standalone HTML, archive discovery, lossless legacy mapping, duplicate rejection, atomic revision save and recovery copy")
+}
+
+
+// Execute the packaged interface in real WebKit with synthetic, non-user data.
+// Drive visible creation controls and confirm that nested edits reach disk.
+func recursiveUISelfTest()throws{
+    let app=NSApplication.shared;app.setActivationPolicy(.accessory)
+    let fm=FileManager.default
+    let base=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true).resolvingSymlinksInPath()
+    try fm.createDirectory(at:base,withIntermediateDirectories:true)
+    defer{try? fm.removeItem(at:base)}
+    let document=try RecursiveBook.create(title:"Recursive UI Test")
+    let url=try ArchiveDocument.recursive(document).createIn(folder:base,archive:base)
+    let controller=try RecursiveDocumentWindow(document:document,url:url,appearance:NSAppearance(named:.darkAqua),testBackupRoot:base.appendingPathComponent("backups"))
+    controller.showWindow(nil)
+    defer{controller.close()}
+    func evaluate(_ script:String)throws->Any?{
+        var complete=false,result:Any?,failure:Error?
+        controller.web.evaluateJavaScript(script){value,error in result=value;failure=error;complete=true}
+        let deadline=Date().addingTimeInterval(10)
+        while !complete&&Date()<deadline{RunLoop.current.run(until:Date().addingTimeInterval(0.02))}
+        guard complete else{throw ExplorerIssue("WebKit evaluation timed out")}
+        if let failure=failure{throw failure};return result
+    }
+    func wait(_ script:String)throws{
+        let deadline=Date().addingTimeInterval(15)
+        while Date()<deadline{
+            if (try? evaluate(script)) as? Bool==true{return}
+            RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+        }
+        throw ExplorerIssue("Recursive UI condition failed: "+script)
+    }
+    try wait("window.recursiveUIReady === true")
+    for level in 1...4 {
+        let title="Nested folder \(level)"
+        let opened=try evaluate("Array.from(document.querySelectorAll('#content button')).find(b=>b.textContent==='+ Folder')?.click(); document.getElementById('dialog').open")
+        guard opened as? Bool==true else{throw ExplorerIssue("Nested folder control unavailable at level \(level)")}
+        let script="document.querySelector('#dialog input').value='\(title)'; Array.from(document.querySelectorAll('#dialog button')).find(b=>b.textContent==='Create').click(); true"
+        _=try evaluate(script)
+        try wait("document.querySelector('#content h1')?.textContent === '\(title)' && !document.getElementById('dialog').open")
+    }
+    _=try evaluate("Array.from(document.querySelectorAll('#content button')).find(b=>b.textContent==='+ HTML').click(); document.querySelector('#dialog input').value='Final lesson'; const areas=document.querySelectorAll('#dialog textarea'); areas[0].value='<p>One useful result.</p>'; areas[1].value=JSON.stringify({kind:'summary-cover',mode:'key-points',summary:'A useful result.',keyPoints:['One useful result.']}); Array.from(document.querySelectorAll('#dialog button')).find(b=>b.textContent==='Create').click(); true")
+    try wait("document.querySelector('#content h1')?.textContent === 'Final lesson' && !document.getElementById('dialog').open")
+    let saved=try RecursiveBook(data:Data(contentsOf:url))
+    var node=saved.root
+    for level in 1...4{
+        guard let child=(node["children"] as? [[String:Any]])?.first,child["title"] as? String=="Nested folder \(level)" else{throw ExplorerIssue("UI save lost nesting at level \(level)")}
+        node=child
+    }
+    guard let leaf=(node["children"] as? [[String:Any]])?.first,leaf["kind"] as? String=="document",leaf["title"] as? String=="Final lesson" else{throw ExplorerIssue("UI save lost HTML leaf")}
+    print("PASS: packaged WebKit recursive startup, four successive nested folder creation controls and final HTML lesson saved to disk")
 }

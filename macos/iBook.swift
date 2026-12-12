@@ -865,6 +865,10 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
         exit(1)
     }
 }
+if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--recursive-ui-self-test" {
+    do {try recursiveUISelfTest();exit(0)}
+    catch {FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8));exit(1)}
+}
 if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--window-self-test" {
     do {
         try windowSelfTest()
