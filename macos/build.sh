@@ -37,6 +37,23 @@ s = s.replace("</style></head>", """
 </style></head>""", 1)
 Path(sys.argv[2]).write_text(s, encoding="utf-8")
 PY
+python3 macos/polish.py "$app/Resources/index.html"
+python3 - "$app/Resources/index.html" "$tmp/interface.js" <<'PY'
+import sys
+from pathlib import Path
+from html.parser import HTMLParser
+class Scripts(HTMLParser):
+    def __init__(self):
+        super().__init__(); self.inside=False; self.parts=[]
+    def handle_starttag(self,tag,attrs):
+        if tag=="script": self.inside=True
+    def handle_endtag(self,tag):
+        if tag=="script": self.inside=False
+    def handle_data(self,data):
+        if self.inside: self.parts.append(data)
+s=Scripts(); s.feed(Path(sys.argv[1]).read_text()); Path(sys.argv[2]).write_text("\n".join(s.parts))
+PY
+node --check "$tmp/interface.js"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -46,8 +63,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>iBook</string>
 <key>CFBundleDisplayName</key><string>iBook</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.6.1</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.7.0</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
