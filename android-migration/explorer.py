@@ -20,6 +20,7 @@ edit(java/"MainActivity.java",[
         case "archiveEnter": return archive.enter(args.getString("token"));
         case "archiveUp": return archive.up();
         case "archiveRead": return archive.read(args.getString("token"));
+        case "archiveOpen": {Uri selected=archive.openUri(args.getString("token"));runOnUiThread(()->startActivity(new Intent(this,DocumentActivity.class).setData(selected)));return true;}
         case "archiveCreate": return archive.create(args.getString("raw"));
         case "archiveForget": archive.forget();return true;'''),
 ('    private void js(String code)', '''    private void chooseArchive(){
@@ -252,21 +253,11 @@ function archivePlaceBook(){
 }
 async function archiveImport(item){
   if(archiveBusy)return;
-  archiveBusy=true;const epoch=archiveEpoch;
-  try{
-    const book=await native.rpc('archiveRead',{token:item.token});
-    if(epoch!==archiveEpoch||!archiveVisible())return;
-    validate({schema:1,books:[book]});
-    modal(book.title,d=>{
-      d.append(el('p','muted','Import a separate editable copy into the app library. The original file is not changed. Direct editing of this external file is not yet available.'));
-      actions(d,btn('Cancel',()=>d.close()),btn('Import copy',()=>attempt(()=>{
-        if(find(book.id))throw Error('This book ID already exists in the app library');
-        const next=clone(state);next.lib.books.push(book);validate(next.lib);save(next);d.close();closeArchive();go(book.id);notice('iBook imported')
-      }),'primary'));
-    });
-  }catch(e){notice(e.message)}finally{archiveBusy=false}
+  archiveBusy=true;
+  try{await native.rpc('archiveOpen',{token:item.token})}
+  catch(e){notice(e.message)}finally{archiveBusy=false}
 }
 function exportBackup(){""")
 ])
-edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 10; versionName '1.2.0'")])
+edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 11; versionName '1.3.0'")])
 print("Android SAF Explorer overlay applied")

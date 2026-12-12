@@ -19,6 +19,8 @@ jobs:
         run: |
           echo '2a510c79a0b06bec67f0d0d6fb11385de84b86804fa16c1e7e78d8b4b127fc87  iBook-Android-v0.6.1.zip' | sha256sum -c -
           unzip -q iBook-Android-v0.6.1.zip -d source
+          python3 android-migration/document.py source
+          cp android-migration/DocumentActivity.java source/android/app/src/main/java/com/foliostudio/learn/
           python3 android-migration/apply.py source
           python3 android-migration/explorer.py source
           cp android-migration/ArchiveExplorer.java source/android/app/src/main/java/com/foliostudio/learn/
@@ -49,6 +51,26 @@ jobs:
       - name: Validate demo library
         working-directory: source
         run: python validate_library.py library.json
+      - name: Validate generated interfaces
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from html.parser import HTMLParser
+          class Scripts(HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.active=False; self.parts=[]
+              def handle_starttag(self,tag,attrs):
+                  if tag=="script": self.active=True
+              def handle_endtag(self,tag):
+                  if tag=="script": self.active=False
+              def handle_data(self,data):
+                  if self.active: self.parts.append(data)
+          for name in ["index","document"]:
+              p=Scripts();p.feed(Path("source/android/app/src/main/assets/"+name+".html").read_text())
+              Path("/tmp/ibook-"+name+".js").write_text("\n".join(p.parts))
+          PY
+          node --check /tmp/ibook-index.js
+          node --check /tmp/ibook-document.js
       - name: Compile debug APK
         working-directory: source/android
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
@@ -72,4 +94,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           mv app-debug.apk iBook-debug.apk
-          gh release create "debug-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" iBook-debug.apk --target "$GITHUB_SHA" --title "iBook Android 1.2.0 Explorer interface" --notes "Full-screen Finder-inspired Explorer, top app bar entry, folder breadcrumbs, top Add iBook menu, search, list/icon views and name sorting. User-selected archive access, local creation, save existing book and import copy. No broad storage access or automatic upload. Incremental catalog and existing draft protection retained. Debug signing may differ from previous releases; do not uninstall an existing app without a verified backup. Native device testing pending." --prerelease
+          gh release create "debug-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" iBook-debug.apk --target "$GITHUB_SHA" --title "iBook Android 1.3.0 direct document editor" --notes "Full-screen Finder-inspired Explorer, top app bar entry, folder breadcrumbs, top Add iBook menu, search, list/icon views and name sorting. Direct opening and editing of real .ibook files in an isolated document activity; verified private recovery copies, stale revision rejection, read-only provider support and existing graph/lesson UI. Android file providers do not guarantee atomic replacement. No broad storage access or automatic upload. Incremental catalog and existing draft protection retained. Debug signing may differ from previous releases; do not uninstall an existing app without a verified backup. Native device testing pending." --prerelease

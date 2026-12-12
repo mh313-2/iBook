@@ -93,6 +93,11 @@ final class ArchiveExplorer {
         GitHubSync.validate(new JSONObject().put("schema",1).put("books",new JSONArray().put(book)));
         return book;
     }
+    synchronized Uri openUri(String token)throws Exception{
+        Entry e=item(token);
+        if(DIR.equals(e.mime)||!e.name.toLowerCase(Locale.ROOT).endsWith(".ibook"))throw new IOException("Select an iBook file");
+        return uri(e.id);
+    }
     synchronized JSONObject read(String token)throws Exception{
         Entry e=item(token);
         if(DIR.equals(e.mime)||!e.name.toLowerCase(Locale.ROOT).endsWith(".ibook"))throw new IOException("Select an iBook file");

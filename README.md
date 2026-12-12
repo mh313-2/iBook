@@ -60,6 +60,9 @@ Library → Explorer opens a user-selected folder via Android's Storage Access F
 ## Android Explorer UI (1.2)
 Explorer is opened via the folder icon in the main top bar, not a button inside Library. The full-screen layout adapts the Mac Explorer to touch: top navigation, parent and refresh, folder title and breadcrumb, Add iBook menu, folder search, list/icon mode, name sort and item count. System Back moves up or closes Explorer; explicit top back closes the screen. Local creation and explicit copy import remain unchanged. No broad storage permissions or direct external editing yet.
 
+## Android direct document editor (1.3)
+Tap an iBook in Explorer to open the actual file in a separate single-book editor using the original reader, graphs, tabs, search and chapter/lesson controls. Saves are acknowledged only after validating the document, checking its base revision, preserving a verified private recovery copy and rereading the provider's output. No shared-library bridge, GitHub writes or automatic imports. Read-only providers can be viewed. SAF providers do not guarantee atomic replacement; a failed write blocks further saves in that window and retains the prior bytes under document-edit-backups. In-app recovery UI and persistent document workspaces remain future work. The existing Settings import still creates a separate copy. Device testing is required.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.
