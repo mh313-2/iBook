@@ -14,6 +14,7 @@ final class ArchiveExplorer {
     private final ContentResolver resolver;
     private final SharedPreferences preferences;
     private Uri tree;
+    private String restoreError="";
     private final ArrayList<String> parents=new ArrayList<>();
     private final ArrayList<String> parentNames=new ArrayList<>();
     private final Map<String,Entry> visible=new HashMap<>();
@@ -28,7 +29,7 @@ final class ArchiveExplorer {
         resolver=context.getContentResolver();
         preferences=context.getSharedPreferences("ibook_archive_v1",Context.MODE_PRIVATE);
         String saved=preferences.getString("tree","");
-        if(!saved.isEmpty())try{setTree(Uri.parse(saved),false);}catch(Exception ignored){}
+        if(!saved.isEmpty())try{setTree(Uri.parse(saved),false);}catch(Exception error){restoreError="Archive permission unavailable. Re-select the folder in Explorer.";}
     }
     synchronized void setTree(Uri uri,boolean remember)throws Exception{
         if(!"content".equals(uri.getScheme())||!DocumentsContract.isTreeUri(uri))throw new IOException("Select a folder");
@@ -37,11 +38,11 @@ final class ArchiveExplorer {
         for(UriPermission p:resolver.getPersistedUriPermissions())if(p.getUri().equals(uri)&&p.isReadPermission()){granted=true;break;}
         if(!granted)throw new IOException("Folder permission unavailable");
         if(remember&&!preferences.edit().putString("tree",uri.toString()).commit())throw new IOException("Could not remember folder");
-        tree=uri;parents.clear();parentNames.clear();parents.add(id);parentNames.add("");visible.clear();libraryRecords.clear();
+        tree=uri;restoreError="";parents.clear();parentNames.clear();parents.add(id);parentNames.add("");visible.clear();libraryRecords.clear();
     }
     synchronized void forget(){
         // Do not revoke grants belonging to other application features.
-        tree=null;parents.clear();parentNames.clear();visible.clear();libraryRecords.clear();preferences.edit().remove("tree").apply();
+        tree=null;restoreError="";parents.clear();parentNames.clear();visible.clear();libraryRecords.clear();preferences.edit().remove("tree").apply();
     }
     private String current()throws IOException{if(tree==null||parents.isEmpty())throw new IOException("Choose your archive first");return parents.get(parents.size()-1);}
     private Uri uri(String id){return DocumentsContract.buildDocumentUriUsingTree(tree,id);}
@@ -81,7 +82,7 @@ final class ArchiveExplorer {
         Entry e=visible.get(token);if(e==null)throw new IOException("Refresh this folder first");return e;
     }
     synchronized JSONObject discoverLibrary()throws Exception{
-        if(tree==null){libraryRecords.clear();return new JSONObject().put("selected",false).put("complete",true).put("files",new JSONArray());}
+        if(tree==null){libraryRecords.clear();return new JSONObject().put("selected",false).put("complete",restoreError.isEmpty()).put("error",restoreError).put("files",new JSONArray());}
         ArchiveIndex.Result scan=ArchiveIndex.scan(resolver,tree);
         Map<String,ArchiveIndex.Record> next=new HashMap<>();JSONArray files=new JSONArray();
         for(ArchiveIndex.Record b:scan.records){
@@ -89,8 +90,11 @@ final class ArchiveExplorer {
             next.put(token,b);
             files.put(new JSONObject().put("id",b.bookId).put("title",b.title).put("path",b.path).put("search",b.search).put("token",token).put("structure",b.structure));
         }
-        libraryRecords.clear();libraryRecords.putAll(next);
-        return new JSONObject().put("selected",true).put("complete",scan.complete).put("files",files);
+        if(scan.complete)libraryRecords.clear();
+        libraryRecords.putAll(next);
+        String archiveKey=DocumentRevision.hash(tree.toString().getBytes(StandardCharsets.UTF_8));
+        return new JSONObject().put("selected",true).put("archiveKey",archiveKey).put("complete",scan.complete).put("files",files)
+            .put("error",!scan.complete&&files.length()==0&&!scan.issues.isEmpty()?scan.issues.get(0):"");
     }
     synchronized Uri openLibrary(String token)throws Exception{
         ArchiveIndex.Record b=libraryRecords.get(token);

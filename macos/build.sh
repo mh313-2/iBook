@@ -46,6 +46,7 @@ python3 macos/polish.py "$app/Resources/index.html"
 python3 macos/interactions.py "$app/Resources/index.html"
 python3 macos/document_reader.py "$app/Resources/index.html" "$app/Resources/document.html"
 node shared/unified-library-test.js
+node shared/discovery-test.js
 python3 shared/unified-library.py "$app/Resources/index.html"
 node shared/semantic-previews-test.js
 python3 shared/semantic-previews.py "$app/Resources/index.html"
@@ -116,8 +117,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ibook</string></array></dict>
 </dict></array>
-<key>CFBundleShortVersionString</key><string>1.10.0</string>
-<key>CFBundleVersion</key><string>18</string>
+<key>CFBundleShortVersionString</key><string>1.10.1</string>
+<key>CFBundleVersion</key><string>19</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>

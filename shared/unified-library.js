@@ -14,7 +14,18 @@ function mergeLibrary(appBooks,localFiles){
   return [...map.values()];
 }
 if(typeof module!=='undefined'&&module.exports)module.exports={mergeLibrary};
-let unifiedFiles=[],unifiedComplete=true,unifiedSelected=false,unifiedBusy=false,unifiedError='',unifiedFilter='all',unifiedSignature='';
+let unifiedFiles=[],unifiedComplete=true,unifiedSelected=false,unifiedBusy=false,unifiedError='',unifiedFilter='all';
+let unifiedSignature='',unifiedDisplayed='',unifiedPending=false,unifiedQueued=false,unifiedRootKey='',unifiedEpoch=0,unifiedScanned=false;
+function mergeDiscovery(previous,reply,sameArchive){
+  const files=reply.files.filter(f=>f&&typeof f.id==='string'&&typeof f.token==='string'&&typeof f.title==='string'&&typeof f.path==='string');
+  if(!reply.selected)return [];
+  if(reply.complete||!sameArchive)return files;
+  // Partial results may add or refresh an entry but cannot prove absence.
+  const combined=new Map(previous.map(f=>[f.token,f]));
+  for(const f of files)combined.set(f.token,f);
+  return [...combined.values()];
+}
+if(typeof module!=='undefined'&&module.exports)module.exports.mergeDiscovery=mergeDiscovery;
 function unifiedRows(){return mergeLibrary(state.lib.books,unifiedFiles)}
 function unifiedStatus(row){
   if(row.files.length>1)return 'Multiple local files';
@@ -56,7 +67,10 @@ function unifiedLocalTile(row){
   const m=btn('⋯',()=>unifiedOptions(row),'more');m.setAttribute('aria-label','Manage '+row.title);
   t.append(op,m);
   const source=row.files.length===1?row.files[0].structure:null;
-  if(source&&Array.isArray(source.chapters))return semanticNodeCard(source,'book',t,()=>unifiedOpen(row),null);
+  if(source&&Array.isArray(source.chapters)){
+    try{return semanticNodeCard(source,'book',t,()=>unifiedOpen(row),null)}
+    catch(error){console.error('Local preview failed',error)}
+  }
   const group=el('article','book-graph semantic-card');const panel=el('section','semantic-cover cover-missing');
   panel.append(el('div','cover-kicker',row.files.length>1?'MULTIPLE LOCAL FILES':'LOCAL DOCUMENT'),el('h3','',row.title),el('p','cover-summary',row.files.length>1?'Choose the actual file to view its content.':'Preview unavailable; refresh Library.'));
   group.append(panel,t);return group;
@@ -69,12 +83,21 @@ function unifiedHeader(p){
   }
   const refresh=btn('↻',()=>refreshUnifiedLibrary(true),'secondary');refresh.setAttribute('aria-label','Refresh local library');refresh.disabled=unifiedBusy;
   controls.append(refresh);p.append(controls);
-  if(unifiedBusy)p.append(el('p','unified-note','Discovering local books…'));
-  else if(unifiedError)p.append(el('p','unified-note','Local library unavailable: '+unifiedError));
-  else if(unifiedSelected&&!unifiedComplete)p.append(el('p','unified-note','Partial archive scan. Some local books may be missing.'));
-  else if(!unifiedSelected)p.append(el('p','unified-note','Choose your archive in Explorer to show local books here.'));
+  const note=el('p','unified-note');note.id='unifiedDiscoveryNote';p.append(note);updateUnifiedNote();
+}
+function updateUnifiedNote(){
+  const note=$('unifiedDiscoveryNote');if(!note)return;
+  const count=unifiedFiles.length;
+  note.textContent=unifiedBusy?'Scanning local archive…'+(count?' · '+count+' known files':''):
+    unifiedError?'Local library unavailable: '+unifiedError:
+    !unifiedScanned?'Discovering local archive…':
+    !unifiedSelected?'Choose your archive in Explorer to show local books here.':
+    !unifiedComplete?'Partial archive scan · '+count+' known iBook files. Tap refresh to retry.':
+    count===0?'No valid .ibook files found in the selected archive.':'';
+  note.hidden=!note.textContent;
 }
 function unifiedRoot(p){
+  unifiedDisplayed=unifiedSignature;unifiedPending=false;
   const crumb=el('nav','crumb');crumb.setAttribute('aria-label','Library path');crumb.append(el('span','current','Library'));p.append(crumb);
   unifiedHeader(p);
   const rows=unifiedRows().filter(row=>unifiedFilter==='all'||(unifiedFilter==='local'&&row.files.length)||(unifiedFilter==='shared'&&row.app));
@@ -93,6 +116,7 @@ function unifiedRoot(p){
   p.append(grid);if(unifiedFilter!=='local')p.append(plus('book'));
 }
 function unifiedSearchResults(results,terms){
+  unifiedDisplayed=unifiedSignature;unifiedPending=false;
   const matches=unifiedRows().filter(row=>row.files.some(f=>terms.every(t=>normalizeText([f.title,f.path,f.search].filter(Boolean).join(' ')).includes(t))));
   if(!matches.length)return;
   section(results,'Local documents',matches.length+' books');
@@ -101,23 +125,50 @@ function unifiedSearchResults(results,terms){
 function unifiedSafeRender(){
   return !$('reader').hidden?false:!$('dialog').open&&$('tabOverview').hidden&&!document.activeElement?.matches('input,textarea,select,[contenteditable=true]')&&(!$('archiveScreen')||$('archiveScreen').hidden);
 }
+function flushUnifiedLibrary(){
+  if(!unifiedPending&&unifiedDisplayed===unifiedSignature)return;
+  if(!unifiedSafeRender()||!(tab==='library'&&!bookId||tab==='search'))return;
+  try{render();unifiedDisplayed=unifiedSignature;unifiedPending=false}
+  catch(error){console.error('Library refresh failed',error);unifiedError='Preview refresh failed; tap refresh';updateUnifiedNote()}
+}
+function invalidateUnifiedArchive(){
+  // The explicit folder change is authoritative. Never reuse cards from a prior tree.
+  unifiedEpoch++;unifiedFiles=[];unifiedRootKey='';unifiedSelected=false;unifiedScanned=false;
+  unifiedError='';unifiedSignature='';unifiedDisplayed='';unifiedPending=true;
+  refreshUnifiedLibrary(true);
+}
 async function refreshUnifiedLibrary(force=false){
-  if(!native||unifiedBusy||document.hidden)return;
-  unifiedBusy=true;
+  if(!native)return;
+  if(unifiedBusy||document.hidden){if(force)unifiedQueued=true;return}
+  unifiedBusy=true;const epoch=unifiedEpoch;
+  updateUnifiedNote();
   try{
     const reply=await native.rpc('libraryDiscover',{});
+    if(epoch!==unifiedEpoch)return;
     if(!reply||!Array.isArray(reply.files))throw Error('Invalid archive index');
-    const files=reply.files.filter(f=>f&&typeof f.id==='string'&&typeof f.token==='string'&&typeof f.title==='string'&&typeof f.path==='string');
-    unifiedFiles=files;unifiedSelected=!!reply.selected;unifiedComplete=!!reply.complete;unifiedError='';
-    const signature=JSON.stringify([unifiedSelected,unifiedComplete,files]);
-    if(signature!==unifiedSignature||force){unifiedSignature=signature;if(unifiedSafeRender()&&(tab==='library'&&!bookId||tab==='search'))render()}
-  }catch(e){unifiedError=e.message;if(unifiedSafeRender()&&tab==='library'&&!bookId)render()}
-  finally{unifiedBusy=false;const refresh=document.querySelector('.unified-controls button:last-child');if(refresh)refresh.disabled=false;const note=document.querySelector('.unified-note');if(note?.textContent==='Discovering local books…')note.remove()}
+    const key=typeof reply.archiveKey==='string'?reply.archiveKey:'';
+    const sameArchive=!!key&&key===unifiedRootKey;
+    unifiedFiles=mergeDiscovery(unifiedFiles,reply,sameArchive);
+    unifiedRootKey=key;unifiedSelected=!!reply.selected;unifiedComplete=!!reply.complete;
+    unifiedError=typeof reply.error==='string'?reply.error:'';unifiedScanned=true;
+    const signature=JSON.stringify([unifiedSelected,unifiedComplete,unifiedFiles]);
+    if(signature!==unifiedSignature||force)unifiedPending=true;
+    unifiedSignature=signature;
+  }catch(e){if(epoch===unifiedEpoch){unifiedError=e.message;unifiedPending=true}}
+  finally{
+    unifiedBusy=false;
+    const refresh=document.querySelector('.unified-controls button:last-child');if(refresh)refresh.disabled=false;
+    updateUnifiedNote();flushUnifiedLibrary();
+    if(unifiedQueued&&!document.hidden){unifiedQueued=false;setTimeout(()=>refreshUnifiedLibrary(true),0)}
+  }
 }
 function startUnifiedLibrary(){
   if(!native)return;
   refreshUnifiedLibrary();
-  window.addEventListener('focus',()=>refreshUnifiedLibrary());
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshUnifiedLibrary()});
+  window.folioLibraryForeground=()=>{flushUnifiedLibrary();refreshUnifiedLibrary(true)};
+  window.addEventListener('focus',()=>window.folioLibraryForeground());
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)window.folioLibraryForeground()});
+  // Retry a deferred presentation even when the next scan returns identical data.
+  setInterval(flushUnifiedLibrary,750);
   setInterval(()=>{if(!document.hidden&&unifiedSafeRender()&&tab==='library'&&!bookId)refreshUnifiedLibrary()},45000);
 }

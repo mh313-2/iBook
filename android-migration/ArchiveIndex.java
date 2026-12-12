@@ -11,7 +11,7 @@ import java.util.*;
 /** Bounded, read-only traversal of an explicitly selected document tree. */
 final class ArchiveIndex {
     static final int MAX_ENTRIES=100000,MAX_BOOKS=3000,MAX_DEPTH=128,MAX_METADATA=4*1024*1024;
-    static final long MAX_BYTES=128L*1024*1024;
+    static final long MAX_BYTES=128L*1024*1024,SCAN_NANOS=25_000_000_000L;
     private static final String DIR=DocumentsContract.Document.MIME_TYPE_DIR;
     private static final String[] COLS={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_FLAGS};
     static final class Record {
@@ -54,6 +54,11 @@ final class ArchiveIndex {
         }
         return out.put("chapters",chapters);
     }
+    static JSONObject previewStructureWithoutCovers(JSONObject book)throws Exception{
+        JSONObject out=previewStructure(book);out.remove("preview");JSONArray chapters=out.getJSONArray("chapters");
+        for(int i=0;i<chapters.length();i++){JSONObject c=chapters.getJSONObject(i);c.remove("preview");JSONArray lessons=c.getJSONArray("lessons");for(int j=0;j<lessons.length();j++)lessons.getJSONObject(j).remove("preview");}
+        return out;
+    }
     static Result scan(ContentResolver resolver,Uri tree)throws Exception{
         if(tree==null||!DocumentsContract.isTreeUri(tree))throw new IOException("Choose an archive first");
         Result result=new Result();
@@ -61,9 +66,9 @@ final class ArchiveIndex {
         Set<String> seen=new HashSet<>(),files=new HashSet<>();
         pending.push(new Folder(DocumentsContract.getTreeDocumentId(tree),"",0));
         long start=System.nanoTime(),bytes=0;
-        boolean stop=false;
+        boolean stop=false;int previewBytes=0;
         while(!pending.isEmpty()&&!stop){
-            if(System.nanoTime()-start>8_000_000_000L){result.issue("Scan time budget reached; results are partial");break;}
+            if(System.nanoTime()-start>SCAN_NANOS){result.issue("Scan time budget reached; results are partial");break;}
             Folder folder=pending.pop();
             if(!seen.add(folder.id)){result.issue("Repeated folder reference");continue;}
             if(folder.depth>MAX_DEPTH){result.issue("Folder nesting limit");continue;}
@@ -71,7 +76,7 @@ final class ArchiveIndex {
             try(Cursor c=resolver.query(children,COLS,null,null,null)){
                 if(c==null){result.issue("Folder unavailable");continue;}
                 while(c.moveToNext()){
-                    if(++result.visited>MAX_ENTRIES||System.nanoTime()-start>8_000_000_000L){result.issue("Scan limit reached; results are partial");stop=true;break;}
+                    if(++result.visited>MAX_ENTRIES||System.nanoTime()-start>SCAN_NANOS){result.issue("Scan limit reached; results are partial");stop=true;break;}
                     String id=c.getString(0),name=c.getString(1),mime=c.getString(2);
                     if(id==null||name==null){result.issue("Invalid provider entry");continue;}
                     if(name.startsWith("."))continue;
@@ -96,7 +101,15 @@ final class ArchiveIndex {
                         }
                         String text=search.substring(0,Math.min(search.length(),8192));
                         JSONObject structure=previewStructure(book);
-                        result.metadataBytes+=(path.length()+name.length()+title.length()+text.length()+id.length()+bookId.length())*4+structure.toString().getBytes(StandardCharsets.UTF_8).length;
+                        int structuralSize=structure.toString().getBytes(StandardCharsets.UTF_8).length;
+                        // Preserve discovery even when cover payloads consume their own budget.
+                        if(previewBytes+structuralSize>2*1024*1024){
+                            structure=previewStructureWithoutCovers(book);
+                            structuralSize=structure.toString().getBytes(StandardCharsets.UTF_8).length;
+                        }
+                        if(previewBytes+structuralSize>3*1024*1024)structure=null;
+                        else previewBytes+=structuralSize;
+                        result.metadataBytes+=(path.length()+name.length()+title.length()+text.length()+id.length()+bookId.length())*4;
                         if(result.metadataBytes>MAX_METADATA){result.issue("Index metadata budget reached");stop=true;break;}
                         Record record=new Record(id,name,path,bookId,title,text,mime,c.getInt(3));record.structure=structure;result.add(record);
                     }catch(Exception error){result.issue("Unreadable iBook: "+name);}

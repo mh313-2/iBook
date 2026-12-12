@@ -358,8 +358,11 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 guard let self=self else{finish(.failure(problem("Window closed")));return}
                 self.localDiscoveryBusy=false
                 guard ManagedArchive.selectedRoot()==archive else{finish(.failure(problem("Archive changed; refresh")));return}
-                self.localDiscoveryRoot=archive;self.localRecords=records
-                finish(.success(["selected":true,"complete":complete,"files":files] as [String:Any]))
+                if complete || self.localDiscoveryRoot != archive {self.localRecords=records}
+                else {self.localRecords.merge(records){_,new in new}}
+                self.localDiscoveryRoot=archive
+                let key=(try? ArchiveIndex.digest(["root":archive.path])) ?? ""
+                finish(.success(["selected":true,"archiveKey":key,"complete":complete,"files":files] as [String:Any]))
             }
         }
     }
@@ -558,7 +561,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        web?.evaluateJavaScript("window.folioForeground && window.folioForeground(); typeof refreshUnifiedLibrary==='function' && refreshUnifiedLibrary()", completionHandler: nil)
+        web?.evaluateJavaScript("window.folioForeground && window.folioForeground(); window.folioLibraryForeground && window.folioLibraryForeground()", completionHandler: nil)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

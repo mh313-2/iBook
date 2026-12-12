@@ -37,6 +37,7 @@ edit(java/"MainActivity.java",[
         }catch(Exception e){js("window.folioNotice('Folder picker unavailable')");}
     }
     private void js(String code)'''),
+('js("window.folioForeground && window.folioForeground()");','js("window.folioForeground && window.folioForeground(); window.folioLibraryForeground && window.folioLibraryForeground()");'),
 ('super.onActivityResult(r,c,data);if(r==PICK', '''super.onActivityResult(r,c,data);
         if(r==ARCHIVE){
             if(c==RESULT_OK&&data!=null&&data.getData()!=null){
@@ -301,5 +302,5 @@ async function archiveImport(item){
 }
 function exportBackup(){""")
 ])
-edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 17; versionName '1.9.0'")])
+edit(src/"android/app/build.gradle",[("versionCode 8; versionName '1.0.0'","versionCode 18; versionName '1.9.1'")])
 print("Android SAF Explorer overlay applied")
