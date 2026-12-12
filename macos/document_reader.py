@@ -150,6 +150,12 @@ async function checkDocumentRevision(){
 function renderDesktopChrome(){""")
 # Record the current main-page scroll position after scrolling settles.
 replace("workspaceReady=true;installDesktopReaderReveal();activateWorkspace();", """workspaceReady=true;installDesktopReaderReveal();activateWorkspace();
+window.folioNavigateNode=(book,node)=>{
+  if(documentSaving||documentChecking||$('dialog').open||!$('tabOverview').hidden||$('desktopPalette').open)return 'busy';
+  if(state.lib.books[0]?.id!==book)return 'missing';
+  const target=find(node);if(!target)return 'missing';
+  navigate(target);return 'ok';
+};
 setInterval(checkDocumentRevision,5000);
 window.addEventListener('focus',checkDocumentRevision);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkDocumentRevision()});

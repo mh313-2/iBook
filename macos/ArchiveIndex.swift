@@ -12,16 +12,79 @@ struct ArchiveBookRecord {
     let bytes:Int64
     var version:Int=1
 }
+// Read-only semantic search. Index titles, hierarchy and authored cover text,
+// never evaluate lesson HTML. Bound both entry count and retained text.
+struct ArchiveKnowledgeEntry {
+    let url:URL
+    let bookID:String
+    let nodeID:String
+    let title:String
+    let kind:String
+    let physicalPath:String
+    let internalPath:String
+    let searchable:String
+    static func entries(document:ArchiveDocument,url:URL,path:String)->[ArchiveKnowledgeEntry]{
+        var output:[ArchiveKnowledgeEntry]=[]
+        func walk(_ node:[String:Any],ancestors:[String],kind:String,version:Int){
+            guard let id=node["id"] as? String,let title=node["title"] as? String else{return}
+            let names=ancestors+[title]
+            let route=String(names.joined(separator:" / ").prefix(4096))
+            let cover=node["preview"] as? [String:Any] ?? [:]
+            var text=[title,route,String(path.prefix(4096))]
+            for key in ["summary","keyEquation"]{if let value=cover[key] as? String{text.append(String(value.prefix(1200)))}}
+            for key in ["keyPoints","steps"]{if let values=cover[key] as? [String]{text.append(contentsOf:values.prefix(6).map{String($0.prefix(240))})}}
+            if let plot=cover["plot"] as? [String:Any]{
+                for key in ["xLabel","yLabel"]{if let label=plot[key] as? String{text.append(String(label.prefix(80)))}}
+            }
+            if let table=cover["table"] as? [String:Any]{
+                if let columns=table["columns"] as? [String]{text.append(contentsOf:columns.prefix(5).map{String($0.prefix(80))})}
+                if let rows=table["rows"] as? [[String]]{for row in rows.prefix(8){text.append(contentsOf:row.prefix(5).map{String($0.prefix(160))})}}
+            }
+            output.append(ArchiveKnowledgeEntry(url:url,bookID:document.id,nodeID:id,title:title,kind:kind,physicalPath:path,internalPath:route,searchable:normalized(String(text.joined(separator:" ").prefix(8192)))))
+            if version==2 {
+                for child in node["children"] as? [[String:Any]] ?? []{walk(child,ancestors:names,kind:child["kind"] as? String=="document" ? "Lesson":"Folder",version:2)}
+            }else if kind=="Book"{
+                for child in node["chapters"] as? [[String:Any]] ?? []{walk(child,ancestors:names,kind:"Chapter",version:1)}
+            }else if kind=="Chapter"{
+                for child in node["lessons"] as? [[String:Any]] ?? []{walk(child,ancestors:names,kind:"Lesson",version:1)}
+            }
+        }
+        let root=document.contents
+        walk(root,ancestors:[],kind:document.version==1 ? "Book":root["kind"] as? String=="document" ? "Lesson":"Folder",version:document.version)
+        return output
+    }
+    static func normalized(_ value:String)->String{
+        value.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:.current)
+    }
+    static func matches(_ entries:[ArchiveKnowledgeEntry],query:String,limit:Int=300)->(entries:[ArchiveKnowledgeEntry],total:Int){
+        let terms=normalized(String(query.prefix(2048))).split(whereSeparator:\.isWhitespace).prefix(24).map(String.init)
+        guard !terms.isEmpty else{return ([],0)}
+        let matching=entries.filter{entry in terms.allSatisfy{entry.searchable.contains($0)}}
+        let ordered=matching.sorted{a,b in
+            let at=normalized(a.title),bt=normalized(b.title)
+            let ar=terms.allSatisfy{at.contains($0)},br=terms.allSatisfy{bt.contains($0)}
+            if ar != br{return ar}
+            let order=a.title.localizedStandardCompare(b.title)
+            if order != .orderedSame{return order == .orderedAscending}
+            if a.physicalPath != b.physicalPath{return a.physicalPath<b.physicalPath}
+            return a.nodeID<b.nodeID
+        }
+        return (Array(ordered.prefix(max(0,limit))),matching.count)
+    }
+}
+
 struct ArchiveIndex {
     var records:[ArchiveBookRecord]=[]
     var issues:[String]=[]
     var complete=true
+    var knowledge:[ArchiveKnowledgeEntry]=[]
+    var knowledgeComplete=true
     var byID:[String:[ArchiveBookRecord]] {Dictionary(grouping:records,by:{$0.id})}
     static func digest(_ book:[String:Any]) throws -> String {
         let data=try JSONSerialization.data(withJSONObject:book,options:[.sortedKeys])
         return SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
     }
-    static func scan(root:URL)->ArchiveIndex {
+    static func scan(root:URL,includeKnowledge:Bool=false)->ArchiveIndex {
         var result=ArchiveIndex()
         let base=root.resolvingSymlinksInPath().standardizedFileURL
         let prefix=base.pathComponents
@@ -35,7 +98,7 @@ struct ArchiveIndex {
         // document packages based on their extension. Never skip a regular
         // document for that reason, nor skip unrelated siblings after a link.
         var pending:[(url:URL,relative:[String])]=[(base,[])]
-        var count=0
+        var count=0,knowledgeBytes=0
         scan: while let current=pending.popLast() {
             do {
                 let directoryAttributes=try fm.attributesOfItem(atPath:current.url.path)
@@ -71,6 +134,13 @@ struct ArchiveIndex {
                         guard Array(resolved.pathComponents.prefix(prefix.count))==prefix else {warn("Skipped file outside archive");continue}
                         let book=try ArchiveDocument(url:resolved)
                         result.records.append(ArchiveBookRecord(url:resolved,relativePath:relative.joined(separator:"/"),id:book.id,title:book.title,digest:try digest(book.contents),bytes:(attributes[.size] as? NSNumber)?.int64Value ?? 0,version:book.version))
+                        if includeKnowledge && result.knowledgeComplete{
+                            for entry in ArchiveKnowledgeEntry.entries(document:book,url:resolved,path:relative.joined(separator:"/")){
+                                let bytes=entry.searchable.utf8.count+entry.internalPath.utf8.count+entry.physicalPath.utf8.count+entry.title.utf8.count+256
+                                if result.knowledge.count>=20_000 || knowledgeBytes+bytes>16*1024*1024{result.knowledgeComplete=false;break}
+                                knowledgeBytes+=bytes;result.knowledge.append(entry)
+                            }
+                        }
                     } catch {warn(url.lastPathComponent+": "+error.localizedDescription)}
                 }
             } catch {warn(current.url.lastPathComponent+": "+error.localizedDescription)}
@@ -117,4 +187,20 @@ func archiveIndexSelfTest(seed:URL) throws {
     index=ArchiveIndex.scan(root:root)
     guard !index.complete,index.records.count==2,!index.issues.isEmpty else{throw ExplorerIssue("Invalid file not reported: "+describe(index))}
     print("PASS: recursive archive index, Finder move, duplicate identity, symlink exclusion and invalid document reporting")
+}
+
+
+func knowledgeSearchSelfTest()throws{
+    let fm=FileManager.default,base=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true).resolvingSymlinksInPath()
+    try fm.createDirectory(at:base,withIntermediateDirectories:true);defer{try? fm.removeItem(at:base)}
+    let leaf:[String:Any]=["id":"leaf","title":"Café transform","kind":"document","html":"<script>throw Error('must never execute')</script><p>notindexedbody</p>","preview":["kind":"summary-cover","mode":"equation","summary":"Region of convergence determines uniqueness.","keyEquation":"X(z)"]]
+    let tree=try RecursiveBook(root:["id":"root","title":"Signals","kind":"container","children":[["id":"folder","title":"Nested","kind":"container","children":[leaf]]]])
+    let url=try ArchiveDocument.recursive(tree).createIn(folder:base,archive:base)
+    let result=ArchiveIndex.scan(root:base,includeKnowledge:true)
+    guard result.complete,result.knowledgeComplete,result.knowledge.count==3 else{throw ExplorerIssue("Knowledge indexing failed")}
+    let matches=ArchiveKnowledgeEntry.matches(result.knowledge,query:"cafe uniqueness")
+    guard matches.total==1,matches.entries.first?.nodeID=="leaf",matches.entries.first?.url==url,matches.entries.first?.internalPath=="Signals / Nested / Café transform" else{throw ExplorerIssue("Knowledge search lost exact node or normalized terms")}
+    guard ArchiveKnowledgeEntry.matches(result.knowledge,query:"notindexedbody").total==0,
+          ArchiveKnowledgeEntry.matches(result.knowledge,query:"signals",limit:1).entries.count==1 else{throw ExplorerIssue("Knowledge search bounds failed")}
+    print("PASS: archive knowledge search, arbitrary-depth node identity, summary text, normalized terms, bounded results and no HTML execution")
 }

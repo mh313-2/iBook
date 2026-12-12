@@ -215,4 +215,9 @@ async function checkRevision(){
 }
 $('back').onclick=back;$('toggleSidebar').onclick=()=>{sidebar=!sidebar;render()};$('home').onclick=()=>show(root.id);$('search').oninput=e=>{query=e.target.value;render()};$('closeReader').onclick=back;
 window.recursiveCommand=name=>{if(name==='back')back();if(name==='library')show(root.id);if(name==='search'||name==='palette')$('search').focus();if(name==='sidebar'){sidebar=!sidebar;render()}};
+window.folioNavigateNode=(book,node)=>{
+  if(saving||checking||choosingHTML||$('dialog').open)return 'busy';
+  if(root.id!==book||!locate(node))return 'missing';
+  show(node);return 'ok';
+};
 restoreNavigation();render();if(navigationError)notice(navigationError);window.recursiveUIReady=true;setInterval(checkRevision,5000);window.addEventListener('focus',checkRevision);

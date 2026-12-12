@@ -83,7 +83,7 @@ private struct ExplorerBook: Identifiable {
     let lessons: Int
 }
 private enum ExplorerLocation: Equatable {
-    case library, folder(String), favorites, archive(URL), indexed, duplicates, unplaced
+    case library, folder(String), favorites, archive(URL), indexed, duplicates, unplaced, knowledge
 }
 private struct ExplorerItem: Identifiable {
     enum Kind {case folder, book, directory, document}
@@ -95,7 +95,9 @@ private struct ExplorerItem: Identifiable {
     var bookID: String? = nil
     var url: URL? = nil
     var bytes: Int64 = 0
+    var knowledge:ArchiveKnowledgeEntry?=nil
     var symbol: String {
+        if let match=knowledge{return match.kind=="Lesson" ? "doc.richtext":"folder"}
         switch kind {
         case .folder,.directory:return "folder.fill"
         case .book:return "book.closed.fill"
@@ -351,6 +353,7 @@ private final class ExplorerModel: ObservableObject {
         case .folder(let id):return folder(id)?.name ?? "Library"
         case .favorites:return "Favorites"
         case .indexed:return "All iBook Files"
+        case .knowledge:return "Search Knowledge"
         case .duplicates:return "Duplicate IDs"
         case .unplaced:return "Not Found in Archive"
         case .archive(let url):return url.lastPathComponent
@@ -361,7 +364,7 @@ private final class ExplorerModel: ObservableObject {
         case .library:return "Library"
         case .folder(let id):return folderPath(id)
         case .favorites:return "Favorites"
-        case .indexed,.duplicates,.unplaced:return archiveRoot?.lastPathComponent ?? "Choose an archive"
+        case .indexed,.duplicates,.unplaced,.knowledge:return archiveRoot?.lastPathComponent ?? "Choose an archive"
         case .archive(let url):
             guard let base=archiveRoot else{return url.lastPathComponent}
             let suffix=url.pathComponents.dropFirst(base.pathComponents.count)
@@ -383,7 +386,7 @@ private final class ExplorerModel: ObservableObject {
         switch location {
         case .folder(let id):if let p=folder(id)?.parent{go(.folder(p))}else{go(.library)}
         case .archive(let url):if url != archiveRoot {go(.archive(url.deletingLastPathComponent()))}
-        case .favorites,.indexed,.duplicates,.unplaced:go(.library)
+        case .favorites,.indexed,.duplicates,.unplaced,.knowledge:go(.library)
         case .library:break
         }
     }
@@ -436,7 +439,7 @@ private final class ExplorerModel: ObservableObject {
         scanGeneration += 1
         let generation=scanGeneration
         DispatchQueue.global(qos:.utility).async { [weak self] in
-            let result=ArchiveIndex.scan(root:base)
+            let result=ArchiveIndex.scan(root:base,includeKnowledge:true)
             DispatchQueue.main.async {
                 guard let self=self,self.scanGeneration==generation,self.archiveRoot==base else{return}
                 self.archiveIndex=result
@@ -464,10 +467,20 @@ private final class ExplorerModel: ObservableObject {
         else{status="Local only"}
         return ExplorerItem(id:"indexed:"+record.relativePath,name:record.title,detail:record.relativePath+" · "+status,kind:.document,url:record.url,bytes:record.bytes)
     }
+    var knowledgeMatches:(entries:[ArchiveKnowledgeEntry],total:Int){
+        ArchiveKnowledgeEntry.matches(archiveIndex.knowledge,query:query)
+    }
+    func searchKnowledge(){
+        guard archiveRoot != nil else{chooseArchive();if archiveRoot==nil{return};go(.knowledge);scanArchive();return}
+        go(.knowledge);scanArchive()
+    }
     var items:[ExplorerItem] {
         let q=query.trimmingCharacters(in:.whitespacesAndNewlines)
         let searching = !q.isEmpty
         var result:[ExplorerItem]=[]
+        if location == .knowledge {
+            return knowledgeMatches.entries.map{entry in ExplorerItem(id:"knowledge:"+entry.url.path+":"+entry.nodeID,name:entry.title,detail:entry.kind+" · "+entry.internalPath+" · "+entry.physicalPath,kind:.document,url:entry.url,knowledge:entry)}
+        }
         if location == .indexed || location == .duplicates {
             let counts=archiveIndex.byID
             result=archiveIndex.records.filter{location != .duplicates || (counts[$0.id]?.count ?? 0)>1}.map{indexedItem($0,duplicates:(counts[$0.id]?.count ?? 0)>1)}
@@ -501,6 +514,13 @@ private final class ExplorerModel: ObservableObject {
         }
     }
     func open(_ item:ExplorerItem){
+        if let match=item.knowledge{
+            guard permitted(match.url),let actual=try? ArchiveDocument(url:match.url),actual.id==match.bookID else{issue=ExplorerIssue("Search result changed on disk. Refresh the archive.");return}
+            openDocument(match.url)
+            guard let session=activeSession,session.url==match.url,session.identity==match.bookID else{issue=ExplorerIssue("The matching document could not be opened in the workspace.");return}
+            navigate(session,to:match)
+            return
+        }
         switch item.kind {
         case .folder:if let id=item.folderID{go(.folder(id))}
         case .book:if let id=item.bookID{openBook(id)}
@@ -652,6 +672,25 @@ private final class ExplorerModel: ObservableObject {
         if location == .folder(id){activate(.library)}
         back.removeAll{$0 == .folder(id)};forward.removeAll{$0 == .folder(id)}
     }
+    func navigate(_ session:ExplorerDocumentSession,to match:ArchiveKnowledgeEntry){
+        guard let data=try? JSONSerialization.data(withJSONObject:[match.bookID,match.nodeID]),let literal=String(data:data,encoding:.utf8) else{return}
+        let script="typeof window.folioNavigateNode === 'function' ? window.folioNavigateNode(..."+literal+") : 'loading'"
+        let deadline=Date().addingTimeInterval(12)
+        func attempt(){
+            guard activeSession===session else{return}
+            session.web.evaluateJavaScript(script){[weak self] value,error in
+                guard let self=self,self.activeSession===session else{return}
+                let status=value as? String
+                if status=="ok"{return}
+                if (error != nil || status=="loading"),Date()<deadline{
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.15){attempt()};return
+                }
+                if status=="busy"{self.issue=ExplorerIssue("Finish the current edit or import before opening a search result.")}
+                else{self.issue=ExplorerIssue("The matching node is unavailable. Refresh the archive and try again.")}
+            }
+        }
+        attempt()
+    }
     func openSession(_ session:ExplorerDocumentSession){
         if let existing=sessions.first(where:{$0.url==session.url}){activeDocument=existing.url;return}
         guard sessions.count<32 else{issue=ExplorerIssue("Close a tab before opening another (32 open iBooks maximum).");session.presentSeparate();return}
@@ -755,6 +794,7 @@ private struct ExplorerView:View {
                 if let url=model.archiveRoot{model.go(.archive(url))}else{model.chooseArchive()}
             }
             if model.archiveRoot != nil {
+                sidebarRow("Search Knowledge","magnifyingglass",model.location == .knowledge){model.searchKnowledge()}
                 sidebarRow("All iBook Files","books.vertical",model.location == .indexed){model.go(.indexed)}
                 sidebarRow("Duplicate IDs","doc.on.doc",model.location == .duplicates){model.go(.duplicates)}
                 sidebarRow("Not Found in Archive","tray",model.location == .unplaced){model.go(.unplaced)}
@@ -783,7 +823,7 @@ private struct ExplorerView:View {
             toolbarButton("list.bullet","List view"){model.setGrid(false)}.foregroundColor(!model.grid ? mint:.primary)
             toolbarButton("square.grid.2x2","Icon view"){model.setGrid(true)}.foregroundColor(model.grid ? mint:.primary)
             Picker("Sort",selection:$model.sort){Text("Name").tag("Name");Text("Kind").tag("Kind");Text("Size").tag("Size")}.labelsHidden().frame(width:100)
-            TextField(model.isArchive ? "Search this folder":"Search collections and books",text:$model.query).textFieldStyle(.roundedBorder).frame(minWidth:100,idealWidth:200,maxWidth:220)
+            TextField(model.location == .knowledge ? "Titles and lesson covers":model.isArchive ? "Search this folder":"Search collections and books",text:$model.query).textFieldStyle(.roundedBorder).frame(minWidth:100,idealWidth:200,maxWidth:220)
         }.padding(16)
     }
     @ViewBuilder private func context(_ item:ExplorerItem)->some View {
@@ -801,7 +841,7 @@ private struct ExplorerView:View {
         }
         if item.url != nil {
             Button("Show in Finder"){model.reveal(item)}
-            if let record=model.record(for:item) {
+            if item.knowledge==nil,let record=model.record(for:item) {
                 if model.managedBindings[record.id] != nil {Button("Unlink from GitHub updates"){model.unlink(item)}}
                 else {Button("Link to GitHub updates…"){model.link(item)}.disabled(model.indexing || !model.archiveIndex.complete)}
             }
@@ -858,6 +898,7 @@ private struct ExplorerView:View {
                     }
                 }
             }
+            Button{model.searchKnowledge()}label:{Image(systemName:"magnifyingglass")}.buttonStyle(.borderless).help("Search all iBooks in the archive")
             if let session=model.activeSession{
                 Button{model.separate(session)}label:{Image(systemName:"macwindow.badge.plus")}.buttonStyle(.borderless).help("Open this editor in a separate window")
             }
@@ -909,6 +950,13 @@ private struct ExplorerView:View {
                         }.menuStyle(.borderlessButton).fixedSize()
                     }
                 }.padding(.horizontal,24).padding(.vertical,20)
+                if model.location == .knowledge {
+                    HStack {
+                        Text(model.indexing ? "Indexing archive…" : "Search titles, folder paths and lesson covers").font(.caption).foregroundColor(.secondary)
+                        Spacer()
+                        if !model.archiveIndex.complete || !model.archiveIndex.knowledgeComplete{Text("Partial index").font(.caption).foregroundColor(.secondary)}
+                    }.padding(.horizontal,24).padding(.bottom,10)
+                }
                 if model.items.isEmpty {
                     Spacer()
                     if model.indexing && (model.location == .indexed || model.location == .duplicates || model.location == .unplaced) {
@@ -917,7 +965,7 @@ private struct ExplorerView:View {
                     if model.location == .unplaced && !model.archiveIndex.complete {
                         Text("Incomplete scan — absence cannot be confirmed.").foregroundColor(.secondary).frame(maxWidth:.infinity)
                     }
-                    VStack(spacing:12){Image(systemName:model.query.isEmpty ? "folder":"magnifyingglass").font(.system(size:44,weight:.light)).foregroundColor(.secondary);Text(model.query.isEmpty ? "Nothing here yet":"No matching items").font(.headline);if model.inCollections && model.query.isEmpty{Button("New Folder"){model.create()}.disabled(!model.writable)}}
+                    VStack(spacing:12){Image(systemName:model.query.isEmpty ? "folder":"magnifyingglass").font(.system(size:44,weight:.light)).foregroundColor(.secondary);Text(model.location == .knowledge && model.query.isEmpty ? "Search your knowledge archive":model.query.isEmpty ? "Nothing here yet":"No matching items").font(.headline);if model.inCollections && model.query.isEmpty{Button("New Folder"){model.create()}.disabled(!model.writable)}}
                         .frame(maxWidth:.infinity)
                     Spacer()
                 }else{
@@ -928,7 +976,7 @@ private struct ExplorerView:View {
                 }
                 Divider()
                 HStack{
-                    Text("\(model.items.count) items").font(.caption).foregroundColor(.secondary)
+                    Text(model.location == .knowledge ? "\(model.items.count) of \(model.knowledgeMatches.total) matches":"\(model.items.count) items").font(.caption).foregroundColor(.secondary)
                     Spacer()
                     if let item=selected{Text(item.name).font(.caption).lineLimit(1);Button("Open"){model.open(item)}.keyboardShortcut(.defaultAction)}
                     if model.isArchive{Text("Original files protected").font(.caption).foregroundColor(.secondary)}
@@ -1069,6 +1117,7 @@ final class LibraryExplorer {
     func showFiles(){model.showFiles()}
     func remove(_ url:URL){model.removeSession(url)}
     func command(_ name:String)->Bool{
+        if name=="search" && model.activeSession==nil{model.searchKnowledge();return true}
         guard let session=model.activeSession else{return false}
         session.command(name);return true
     }
