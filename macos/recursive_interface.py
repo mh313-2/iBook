@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Mac-only recursive editor, reusing the existing styles and graph interactions."""
+from pathlib import Path
+import sys
+main,target=map(Path,sys.argv[1:3])
+source=main.read_text(encoding="utf-8")
+graph=Path(__file__).with_name("recursive-graph.js").read_text()
+editor=Path(__file__).with_name("recursive-editor.js").read_text()
+# Generalize radial graph seeding only for recursive nodes. Legacy layout stays exact.
+start=source.index("  const chapters=nodes.filter(n=>n.type==='chapter')")
+end=source.index("  for(const n of nodes){n.ax",start)
+original=source[start:end]
+general="""  if(book.kind==='container'){
+    const children=new Map();for(const n of nodes){if(!children.has(n.parent))children.set(n.parent,[]);children.get(n.parent).push(n)}
+    const weights=new Map();function weight(n){const total=(children.get(n.id)||[]).reduce((sum,c)=>sum+weight(c),0);const value=Math.max(1,total);weights.set(n.id,value);return value}
+    const total=weight(root),step=Math.max(95,total*90/(2*Math.PI));
+    function seed(n,depth,start,span){const theta=start+span/2;n.x=depth*step*Math.cos(theta);n.y=depth*step*Math.sin(theta);let angle=start;for(const c of children.get(n.id)||[]){const width=span*weights.get(c.id)/weights.get(n.id);seed(c,depth+1,angle,width);angle+=width}}
+    seed(root,0,-Math.PI,2*Math.PI);
+  }else{
+"""+original+"  }\n"
+source=source[:start]+general+source[end:]
+# The original graph interaction renderer and cover renderer already exist.
+needle="function unifiedLocalTile(row){"
+assert source.count(needle)==1
+source=source.replace(needle,graph+"\n"+needle)
+needle="  if(source&&Array.isArray(source.chapters)){"
+assert source.count(needle)==1
+source=source.replace(needle,"""  if(source&&source.kind){
+    try{const group=el('article','book-graph semantic-card');group.append(recursivePreview(source,()=>unifiedOpen(row)),t);return group}catch(error){console.error('Recursive preview failed',error)}
+  }
+"""+needle)
+main.write_text(source,encoding="utf-8")
+css=source[source.index("<style>")+7:source.index("</style>")]
+graph_code=source[source.index("function graphLayout("):source.index("function graphPage(")]
+covers=Path(__file__).parent.parent.joinpath("shared/semantic-previews.js").read_text()
+extra="""
+html,body{height:100%;margin:0}body{overflow:hidden}
+.recursive-top{height:52px;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--line)}
+.recursive-top input{margin-left:auto;max-width:230px}
+.recursive-main{display:grid;grid-template-columns:230px minmax(0,1fr);height:calc(100vh - 52px)}
+.recursive-main.collapsed{grid-template-columns:minmax(0,1fr)}
+.recursive-sidebar{border-right:1px solid var(--line);overflow:auto;padding:15px 10px}
+.recursive-sidebar button{display:block;width:100%;text-align:left;padding-block:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.recursive-sidebar button.active{background:var(--soft);color:var(--accent)}
+.recursive-content{overflow:auto;padding:24px 32px 60px;min-width:0}
+.recursive-heading{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0 24px}
+.recursive-heading>div{flex:1;min-width:150px}.recursive-heading h1{font-size:30px}
+.recursive-content>.graph-panel{margin-bottom:20px}.recursive-content>.semantic-cover{margin-bottom:16px}
+.recursive-content .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:18px}
+.recursive-content .tile .open{min-height:64px}.recursive-content .graph-svg{max-height:430px}
+#status{position:fixed;bottom:0;left:0;right:0;padding:7px 18px;background:var(--bg);border-top:1px solid var(--line);font-size:12px;z-index:10;min-height:14px}
+#reader[hidden],#sidebar[hidden]{display:none!important}#reader{position:fixed;inset:0;background:var(--bg);z-index:30}
+.recursive-readerbar{height:52px;display:flex;align-items:center;gap:15px;padding:0 18px;border-bottom:1px solid var(--line)}
+#lessonFrame{width:100%;height:calc(100% - 52px);border:0}
+.cover-editor{min-height:200px}#dialog{max-height:85vh;overflow:auto}
+@media(max-width:680px){.recursive-main{grid-template-columns:155px minmax(0,1fr)}.recursive-content{padding:18px 14px 50px}.recursive-top input{max-width:110px}}
+"""
+body="""<header class="recursive-top"><button id="toggleSidebar" aria-label="Toggle sidebar">☰</button><button id="back" aria-label="Back">‹</button><button id="home">iBook</button><input id="search" type="search" placeholder="Search document"></header><div class="recursive-main" id="main"><aside class="recursive-sidebar" id="sidebar"><div class="cover-kicker">DOCUMENT</div><nav id="tree"></nav></aside><main id="content" class="recursive-content"></main></div><div id="status" role="status"></div><section id="reader" hidden><div class="recursive-readerbar"><button id="closeReader">‹</button><strong id="readerTitle"></strong></div><iframe id="lessonFrame" sandbox="allow-scripts" title="Interactive lesson"></iframe></section><dialog id="dialog"></dialog>"""
+policy="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-src about:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+# srcdoc is opaque and gets the same restrictive embedded lesson CSP as legacy.
+target.write_text('<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+extra+'</style></head><body>'+body+'<script>'+graph_code+'\n'+covers+'\n'+graph+'\n'+editor+'</script></body></html>',encoding="utf-8")
+print("Mac recursive document interface generated")

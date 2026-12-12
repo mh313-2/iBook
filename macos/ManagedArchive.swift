@@ -96,6 +96,7 @@ struct ManagedArchive {
     func enroll(root:URL,record:ArchiveBookRecord,index:ArchiveIndex,remote:[String:Any]) throws {
         guard index.complete,index.byID[record.id]?.count==1 else{throw ExplorerIssue("Complete the scan and resolve duplicate IDs before linking")}
         let url=try checkedURL(record.url,root:root)
+        guard record.version==1 else{throw ExplorerIssue("Recursive documents are local-only until the shared catalog supports version 2")}
         let doc=try IBookDocument(url:url)
         let incoming=try IBookDocument(book:remote)
         let digest=try ArchiveIndex.digest(doc.book)

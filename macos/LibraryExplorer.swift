@@ -409,7 +409,7 @@ private final class ExplorerModel: ObservableObject {
         let url=try document.createIn(folder:folder,archive:base)
         completedCreation(url)
     }
-    func newLocalBook(fromHTML:Bool=false){
+    func newLocalBook(fromHTML:Bool=false,recursive:Bool=true){
         guard case .archive(let folder)=location,permitted(folder) else{return}
         do{
             var html:String?
@@ -439,8 +439,28 @@ private final class ExplorerModel: ObservableObject {
             alert.addButton(withTitle:"Create");alert.addButton(withTitle:"Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else{return}
             let title=field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-            let doc=try IBookDocument.create(title:title,lessonTitle:lessonTitle,html:html)
-            try createLocal(doc,in:folder)
+            if recursive {
+                guard let base=archiveRoot else{throw ExplorerIssue("Choose your archive first")}
+                var preview:[String:Any]?
+                if html != nil {
+                    let cover=NSAlert();cover.messageText="Lesson essentials"
+                    cover.informativeText="Summarize the main purpose of this lesson and one key takeaway. You can refine the cover in the document editor."
+                    let stack=NSStackView(frame:NSRect(x:0,y:0,width:360,height:70));stack.orientation = .vertical;stack.alignment = .leading
+                    let summary=NSTextField(string:""),key=NSTextField(string:"")
+                    summary.placeholderString="Central purpose / result";key.placeholderString="Key takeaway"
+                    for field in [summary,key]{field.widthAnchor.constraint(equalToConstant:360).isActive=true;stack.addArrangedSubview(field)}
+                    cover.accessoryView=stack;cover.addButton(withTitle:"Create");cover.addButton(withTitle:"Cancel")
+                    guard cover.runModal() == .alertFirstButtonReturn else{return}
+                    let s=summary.stringValue.trimmingCharacters(in:.whitespacesAndNewlines),k=key.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+                    guard !s.isEmpty,s.count<=1200,!k.isEmpty,k.count<=240 else{throw ExplorerIssue("Supply a meaningful summary and takeaway")}
+                    preview=["kind":"summary-cover","mode":"key-points","summary":s,"keyPoints":[k]]
+                }
+                let doc=try RecursiveBook.create(title:title,html:html,preview:preview)
+                completedCreation(try ArchiveDocument.recursive(doc).createIn(folder:folder,archive:base))
+            }else{
+                let doc=try IBookDocument.create(title:title,lessonTitle:lessonTitle,html:html)
+                try createLocal(doc,in:folder)
+            }
         }catch{issue=ExplorerIssue(error.localizedDescription)}
     }
     func importLocalBook(){
@@ -451,8 +471,9 @@ private final class ExplorerModel: ObservableObject {
         panel.message="Copy an existing iBook into this folder. The original remains unchanged."
         guard panel.runModal() == .OK,let source=panel.url else{return}
         do{
-            let doc=try IBookDocument(url:source)
-            try createLocal(doc,in:folder)
+            guard let base=archiveRoot else{throw ExplorerIssue("Choose your archive first")}
+            let doc=try ArchiveDocument(url:source)
+            completedCreation(try doc.createIn(folder:folder,archive:base))
         }catch{issue=ExplorerIssue(error.localizedDescription)}
     }
     func placeSharedBook(_ id:String){
@@ -663,8 +684,9 @@ private struct ExplorerView:View {
                     Spacer()
                     if model.isArchive {
                         Menu {
-                            Button("New iBook…"){model.newLocalBook()}
+                            Button("New iBook Folder…"){model.newLocalBook()}
                             Button("New iBook from HTML…"){model.newLocalBook(fromHTML:true)}
+                            Button("New Legacy Book…"){model.newLocalBook(recursive:false)}
                             Button("Import iBook File…"){model.importLocalBook()}
                             Divider()
                             Menu("Save from Shared Library"){

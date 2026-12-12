@@ -51,6 +51,23 @@ python3 shared/unified-library.py "$app/Resources/index.html"
 node shared/semantic-previews-test.js
 python3 shared/semantic-previews.py "$app/Resources/index.html"
 python3 shared/semantic-previews.py "$app/Resources/document.html"
+python3 macos/recursive_interface.py "$app/Resources/index.html" "$app/Resources/recursive.html"
+python3 - "$app/Resources/recursive.html" "$tmp/recursive.js" <<'PY'
+from pathlib import Path
+from html.parser import HTMLParser
+import sys
+class Scripts(HTMLParser):
+    def __init__(self):
+        super().__init__();self.inside=False;self.parts=[]
+    def handle_starttag(self,tag,attrs):
+        if tag=="script":self.inside=True
+    def handle_endtag(self,tag):
+        if tag=="script":self.inside=False
+    def handle_data(self,data):
+        if self.inside:self.parts.append(data)
+p=Scripts();p.feed(Path(sys.argv[1]).read_text());Path(sys.argv[2]).write_text("\n".join(p.parts))
+PY
+node --check "$tmp/recursive.js"
 python3 - "$app/Resources/index.html" "$tmp/interface.js" <<'PY'
 import sys
 from pathlib import Path
@@ -117,8 +134,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ibook</string></array></dict>
 </dict></array>
-<key>CFBundleShortVersionString</key><string>1.10.1</string>
-<key>CFBundleVersion</key><string>19</string>
+<key>CFBundleShortVersionString</key><string>1.11.0</string>
+<key>CFBundleVersion</key><string>20</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -129,7 +146,7 @@ sdk=$(xcrun --sdk macosx --show-sdk-path)
 cp macos/iBook.swift "$tmp/main.swift"
 for arch in arm64 x86_64; do
   xcrun swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
-    -framework Cocoa -framework WebKit -framework CryptoKit -framework SwiftUI "$tmp/main.swift" macos/LibraryExplorer.swift macos/IBookDocument.swift macos/ArchiveIndex.swift macos/RemoteCatalog.swift macos/ManagedArchive.swift macos/DocumentWorkspace.swift -o "$tmp/ibook-$arch"
+    -framework Cocoa -framework WebKit -framework CryptoKit -framework SwiftUI "$tmp/main.swift" macos/LibraryExplorer.swift macos/IBookDocument.swift macos/ArchiveIndex.swift macos/RemoteCatalog.swift macos/ManagedArchive.swift macos/DocumentWorkspace.swift macos/RecursiveBook.swift -o "$tmp/ibook-$arch"
 done
 lipo -create "$tmp/ibook-arm64" "$tmp/ibook-x86_64" -output "$app/MacOS/iBook"
 lipo "$app/MacOS/iBook" -verify_arch arm64 x86_64
@@ -146,6 +163,7 @@ lipo "$roundtrip/MacOS/iBook" -verify_arch arm64 x86_64
 codesign --verify --deep --strict "$tmp/roundtrip/iBook.app"
 cmp "$app/Resources/index.html" "$roundtrip/Resources/index.html"
 cmp "$app/Resources/document.html" "$roundtrip/Resources/document.html"
+cmp "$app/Resources/recursive.html" "$roundtrip/Resources/recursive.html"
 cmp "$app/Resources/library.json" "$roundtrip/Resources/library.json"
 "$roundtrip/MacOS/iBook" --self-test "$roundtrip/Resources/library.json"
 # Native window lifetime regression; no user state or network needed.

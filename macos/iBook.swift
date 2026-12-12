@@ -331,10 +331,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             var complete=index.complete,metadataBytes=0
             for record in index.records.prefix(3000){
                 do{
-                    let document=try IBookDocument(url:record.url)
+                    let document=try ArchiveDocument(url:record.url)
                     guard document.id==record.id else{complete=false;continue}
                     var search=document.title
-                    let chapters=document.book["chapters"] as? [[String:Any]] ?? []
+                    let chapters=document.contents["chapters"] as? [[String:Any]] ?? []
                     for chapter in chapters{
                         if search.utf8.count>=8192{break}
                         search+=" "+(chapter["title"] as? String ?? "")
@@ -344,7 +344,11 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                         }
                     }
                     search=String(search.prefix(8192))
-                    let structure=self?.previewStructure(document.book) ?? [:]
+                    let structure:[String:Any]
+                    switch document {
+                    case .legacy(let book):structure=self?.previewStructure(book.book) ?? [:]
+                    case .recursive(let tree):structure=tree.structure();search=tree.searchText()
+                    }
                     let size=(try? JSONSerialization.data(withJSONObject:structure).count) ?? 0
                     metadataBytes+=record.relativePath.utf8.count+search.utf8.count+document.title.utf8.count+256+size
                     if metadataBytes>4*1024*1024{complete=false;break}
@@ -371,7 +375,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         let url=record.url
         guard url.resolvingSymlinksInPath().standardizedFileURL==url,
               Array(url.pathComponents.prefix(root.pathComponents.count))==root.pathComponents else{throw problem("Document moved; refresh Library")}
-        let doc=try IBookDocument(url:url)
+        let doc=try ArchiveDocument(url:url)
         guard doc.id==record.id else{throw problem("Document identity changed; refresh Library")}
         onOpenLocal?(url)
     }
@@ -497,6 +501,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     var lastWebRecovery: Date?
     var explorer: LibraryExplorer?
     var documentWindows: [URL:IBookDocumentWindow] = [:]
+    var recursiveWindows:[URL:RecursiveDocumentWindow]=[:]
     var pendingDocuments: [URL] = []
     var launchReady = false
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -656,8 +661,15 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         guard url.isFileURL,url.pathExtension.lowercased()=="ibook" else{return}
         let key=url.standardizedFileURL
         if let existing=documentWindows[key]{existing.showWindow(nil);existing.window?.makeKeyAndOrderFront(nil);return}
+        if let existing=recursiveWindows[key]{existing.showWindow(nil);existing.window?.makeKeyAndOrderFront(nil);return}
         do {
-            let doc=try IBookDocument(url:key)
+            let opened=try ArchiveDocument(url:key)
+            if case .recursive(let document)=opened {
+                let controller=try RecursiveDocumentWindow(document:document,url:key,appearance:window?.appearance)
+                controller.onClose={ [weak self] in DispatchQueue.main.async{self?.recursiveWindows.removeValue(forKey:key)} }
+                recursiveWindows[key]=controller;controller.showWindow(nil);controller.window?.makeKeyAndOrderFront(nil);return
+            }
+            guard case .legacy(let doc)=opened else{return}
             let controller=try IBookDocumentWindow(document:doc,url:key,appearance:window?.appearance)
             controller.onClose={ [weak self] in
                 DispatchQueue.main.async {self?.documentWindows.removeValue(forKey:key)}
@@ -715,6 +727,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     @objc func search() { command("search") }
     @objc func sync() { command("sync") }
     func command(_ name: String) {
+        if let key=NSApp.keyWindow,let document=recursiveWindows.values.first(where:{$0.window===key}){document.command(name);return}
         if let key=NSApp.keyWindow,let document=documentWindows.values.first(where:{$0.window===key}) {
             document.command(name)
             return
@@ -788,6 +801,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
         try explorerSelfTest()
         try documentSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try archiveIndexSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
+        try recursiveSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try catalogSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try managedArchiveSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         exit(0)

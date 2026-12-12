@@ -49,6 +49,10 @@ struct IBookDocument {
     // Store exactly one new document in a real folder. No directory creation,
     // overwrite, symlink traversal or mutation of any existing document.
     func createIn(folder:URL,archive:URL) throws -> URL {
+        let url=try Self.destination(title:title,folder:folder,archive:archive)
+        try writeNew(to:url);return url
+    }
+    static func destination(title:String,folder:URL,archive:URL) throws -> URL {
         let base=archive.resolvingSymlinksInPath().standardizedFileURL
         let target=folder.standardizedFileURL
         let parts=target.pathComponents
@@ -69,7 +73,6 @@ struct IBookDocument {
         guard v.isDirectory==true,v.isPackage != true,v.isSymbolicLink != true else{throw ExplorerIssue("Folder unavailable")}
         let url=target.appendingPathComponent(Self.proposedName(title),isDirectory:false)
         if FileManager.default.fileExists(atPath:url.path){throw ExplorerIssue("A file named "+url.lastPathComponent+" already exists here. Choose another title or folder.")}
-        try writeNew(to:url)
         return url
     }
     static func proposedName(_ title:String)->String {

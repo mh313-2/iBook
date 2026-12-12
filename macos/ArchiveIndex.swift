@@ -10,6 +10,7 @@ struct ArchiveBookRecord {
     let title:String
     let digest:String
     let bytes:Int64
+    var version:Int=1
 }
 struct ArchiveIndex {
     var records:[ArchiveBookRecord]=[]
@@ -68,8 +69,8 @@ struct ArchiveIndex {
                         if v.isAliasFile==true || v.isSymbolicLink==true {continue}
                         let resolved=url.resolvingSymlinksInPath().standardizedFileURL
                         guard Array(resolved.pathComponents.prefix(prefix.count))==prefix else {warn("Skipped file outside archive");continue}
-                        let book=try IBookDocument(url:resolved)
-                        result.records.append(ArchiveBookRecord(url:resolved,relativePath:relative.joined(separator:"/"),id:book.id,title:book.title,digest:try digest(book.book),bytes:(attributes[.size] as? NSNumber)?.int64Value ?? 0))
+                        let book=try ArchiveDocument(url:resolved)
+                        result.records.append(ArchiveBookRecord(url:resolved,relativePath:relative.joined(separator:"/"),id:book.id,title:book.title,digest:try digest(book.contents),bytes:(attributes[.size] as? NSNumber)?.int64Value ?? 0,version:book.version))
                     } catch {warn(url.lastPathComponent+": "+error.localizedDescription)}
                 }
             } catch {warn(current.url.lastPathComponent+": "+error.localizedDescription)}
