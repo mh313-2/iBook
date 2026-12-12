@@ -93,7 +93,9 @@ enum ArchiveDocument {
     init(url:URL)throws{
         let v=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isAliasFileKey,.fileSizeKey])
         guard v.isRegularFile==true,v.isSymbolicLink != true,v.isAliasFile != true,(v.fileSize ?? Int.max)<=IBookDocument.maxBytes else{throw ExplorerIssue("Invalid iBook file")}
-        let raw=try Data(contentsOf:url)
+        try self.init(data:Data(contentsOf:url))
+    }
+    init(data raw:Data)throws{
         guard raw.count<=IBookDocument.maxBytes,let obj=try JSONSerialization.jsonObject(with:raw) as? [String:Any] else{throw ExplorerIssue("Invalid iBook")}
         switch obj["version"] as? Int{
         case 1:self = .legacy(try IBookDocument(data:raw))

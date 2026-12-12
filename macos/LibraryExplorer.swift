@@ -318,6 +318,8 @@ private final class ExplorerModel: ObservableObject {
     var activeSession:ExplorerDocumentSession?{sessions.first{$0.url==activeDocument}}
     @Published var organization=ExplorerOrganization()
     @Published var books:[ExplorerBook]=[]
+    @Published var sharedRecursive:[CatalogEntry]=[]
+    private var sharedMixed:MixedCatalogSnapshot?
     @Published var location:ExplorerLocation = .library {didSet{onCheckpointChanged?();scheduleFileSearch()}}
     @Published var archiveRoot:URL?
     @Published var diskItems:[ExplorerItem]=[]
@@ -395,6 +397,9 @@ private final class ExplorerModel: ObservableObject {
     }
     func refreshBooks() {
         refreshManaged()
+        let enabled=UserDefaults.standard.object(forKey:"publicSyncEnabled") as? Bool ?? true
+        sharedMixed=enabled ? (try? MixedCatalogSnapshot.load(root:root)):nil
+        sharedRecursive=sharedMixed?.recursiveEntries ?? []
         do {
             let data=try Data(contentsOf:root.appendingPathComponent("state.json"))
             guard data.count<=12*1024*1024,let state=try JSONSerialization.jsonObject(with:data) as? [String:Any],
@@ -719,6 +724,18 @@ private final class ExplorerModel: ObservableObject {
             guard let base=archiveRoot else{throw ExplorerIssue("Choose your archive first")}
             let doc=try ArchiveDocument(url:source)
             completedCreation(try doc.createIn(folder:folder,archive:base))
+        }catch{issue=ExplorerIssue(error.localizedDescription)}
+    }
+    func placeSharedRecursive(_ entry:CatalogEntry){
+        guard case .archive(let folder)=location,permitted(folder),let base=archiveRoot else{return}
+        do{
+            refreshBooks()
+            guard let snapshot=sharedMixed else{throw ExplorerIssue("Verified shared catalog unavailable")}
+            let raw=try snapshot.recursiveData(id:entry.id,revision:entry.gitBlobSHA)
+            let doc=try ArchiveDocument(data:raw)
+            let url=try IBookDocument.destination(title:doc.title,folder:folder,archive:base)
+            try raw.write(to:url,options:.withoutOverwriting)
+            completedCreation(url)
         }catch{issue=ExplorerIssue(error.localizedDescription)}
     }
     func placeSharedBook(_ id:String){
@@ -1048,7 +1065,9 @@ private struct ExplorerView:View {
                             Divider()
                             Menu("Save from Shared Library"){
                                 ForEach(model.books){book in Button(book.title){model.placeSharedBook(book.id)}}
-                            }.disabled(model.books.isEmpty)
+                                if !model.sharedRecursive.isEmpty{Divider()}
+                                ForEach(model.sharedRecursive,id:\.id){book in Button(book.title+" · Recursive"){model.placeSharedRecursive(book)}}
+                            }.disabled(model.books.isEmpty && model.sharedRecursive.isEmpty)
                         } label: {
                             Label("Add iBook",systemImage:"plus").font(.system(size:13,weight:.semibold))
                         }.menuStyle(.borderlessButton).fixedSize()

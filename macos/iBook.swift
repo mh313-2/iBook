@@ -166,6 +166,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     var localRecords:[String:ArchiveBookRecord]=[:]
     var enabled: Bool
     var snapshot: [String: Any]?
+    var mixedSnapshot:MixedCatalogSnapshot?
     var checked: Int?
     var lastError: String?
     var recoveryNotice: String?
@@ -199,6 +200,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         enabled = UserDefaults.standard.object(forKey: "publicSyncEnabled") as? Bool ?? true
         super.init()
         self.recoveryNotice = recoveryNotice
+        mixedSnapshot=try? MixedCatalogSnapshot.load(root:root)
         if let data = try? Data(contentsOf: file("remote.json")), data.count <= maxState,
            let saved = try? object(data), saved["repo"] as? String == repository,
            saved["branch"] as? String == branch,
@@ -252,12 +254,12 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         guard !syncing else { finish(.success(false)); return }
         syncing = true
         let started = generation
-        let cache=BookCache(root:file("remote-books"))
+        let previous=mixedSnapshot
         let session=self.session
         Task { [weak self] in
-            let result:Result<CatalogSnapshot,Error>
+            let result:Result<(snapshot:MixedCatalogSnapshot,legacy:CatalogSnapshot),Error>
             do {
-                let loader=CatalogLoader(cache:cache,fetch:{path,limit in
+                let loader=MixedCatalogLoader(previous:previous,fetch:{path,limit in
                     try await fetchCatalogFile(session:session,path:path,limit:limit)
                 })
                 result = .success(try await loader.load())
@@ -267,7 +269,9 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 self.syncing=false
                 guard self.enabled,self.generation==started else{finish(.success(false));return}
                 do {
-                    let fetched=try result.get()
+                    let mixed=try result.get()
+                    let fetched=mixed.legacy
+                    if self.mixedSnapshot?.manifest != mixed.snapshot.manifest{try mixed.snapshot.save(root:self.root);self.mixedSnapshot=mixed.snapshot}
                     let next:[String:Any]=["repo":repository,"branch":branch,"digest":fetched.digest,"library":fetched.library]
                     if self.snapshot?["digest"] as? String != fetched.digest {
                         try encode(next).write(to:self.file("remote.json"),options:.atomic)
@@ -278,6 +282,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                     self.checked=Int(Date().timeIntervalSince1970*1000)
                     self.lastError=nil
                     self.scheduleManagedUpdate(library:fetched.library,generation:started)
+                    self.web?.evaluateJavaScript("window.folioLibraryForeground && window.folioLibraryForeground()",completionHandler:nil)
                     finish(.success(true))
                 }catch{
                     self.lastError="Offline or sync failed: "+error.localizedDescription
@@ -416,6 +421,21 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 finish(.success(String(decoding: data, as: UTF8.self)))
             case "createFlexible":
                 try onCreateFlexible?(args["bookId"] as? String);finish(.success(true))
+            case "sharedRecursiveList":
+                finish(.success(enabled ? mixedSnapshot?.previews() ?? []:[]))
+            case "sharedRecursiveSave":
+                guard enabled,let mixed=mixedSnapshot,let id=args["bookId"] as? String,let revision=args["revision"] as? String else{throw problem("No verified shared document")}
+                let raw=try mixed.recursiveData(id:id,revision:revision)
+                let doc=try ArchiveDocument(data:raw)
+                let panel=NSSavePanel()
+                panel.allowedContentTypes=[UTType(filenameExtension:"ibook") ?? .data]
+                panel.nameFieldStringValue=IBookDocument.proposedName(doc.title)
+                panel.directoryURL=ManagedArchive.selectedRoot()
+                panel.message="Save an exact local copy of this shared recursive iBook. Existing files are not overwritten."
+                guard panel.runModal() == .OK,let url=panel.url else{finish(.success(false));return}
+                guard url.pathExtension.lowercased()=="ibook" else{throw problem("Use the .ibook extension")}
+                try raw.write(to:url,options:.withoutOverwriting)
+                onOpenLocal?(url);finish(.success(true))
             case "libraryDiscover": discoverLocal(finish)
             case "libraryOpen":
                 guard let token=args["token"] as? String else{throw problem("Missing book selection")}
@@ -891,6 +911,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
         try knowledgeSearchSelfTest()
         try recursiveFileSearchSelfTest()
         try catalogSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
+        try mixedCatalogSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try managedArchiveSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         exit(0)
     } catch {

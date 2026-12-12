@@ -63,3 +63,6 @@ The existing physical-folder search field now searches the selected archive recu
 
 ## macOS 1.15.2 — precise name matching
 Physical Explorer search matches only the item's own name, not inherited ancestor path text. Paths remain visible for context; traversal continues through nonmatching folders. Both archive and subtree scopes retain their recursive behavior. Added regression reproducing a Control folder containing unrelated DSP and Signals items alongside a genuinely matching Optimal Control document. No other UI or content changes.
+
+## macOS 1.16 — mixed-version shared download
+Mac now consumes `manifest-v2.json` from the existing public repository and verifies exact blob SHA, version, title, identity, global descendant IDs and combined size before committing an offline snapshot. Legacy state uses only the validated v1 projection, keeping existing dirty-state and managed update behavior. Recursive shared documents are a distinct main Library projection with local-file precedence, graph/cover previews, search and explicit Save Local Copy; Explorer offers exact-byte placement into the selected folder. No auto-creation, overwrite, upload or v2 managed replacement. The published library still has only v1 content; mixed fixtures exercise v2 and failure isolation. Android and books unchanged.

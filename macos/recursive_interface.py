@@ -39,6 +39,54 @@ source=source.replace(needle,"function createLegacyBook(){create('book')}\n"+nee
 needle="function menu(id){let e=find(id);if(!e)return;modal(e.title,d=>{let m=el('div','menu');let item=(label,fn)=>m.append(btn(label,fn,''));"
 assert source.count(needle)==1
 source=source.replace(needle,needle+"""if(native&&e.type==='book')item('Save flexible local copy…',()=>{d.close();native.rpc('createFlexible',{bookId:id}).then(()=>refreshUnifiedLibrary(true)).catch(error=>notice(error.message))});""")
+# Mixed-version remote cards are a separate read-only projection. They never
+# masquerade as physical archive records or enter the old schema-1 state.
+def patch(old,new):
+    global source
+    assert source.count(old)==1, "Unexpected shared recursive anchor: "+old[:100]
+    source=source.replace(old,new)
+patch("function unifiedRows(){return mergeLibrary(state.lib.books,unifiedFiles)}", """let unifiedRemote=[];
+function unifiedRows(){
+  const rows=mergeLibrary(state.lib.books,unifiedFiles),byID=new Map(rows.map(r=>[r.id,r]));
+  for(const remote of unifiedRemote){
+    let row=byID.get(remote.id);
+    if(!row){row={id:remote.id,title:remote.title,app:null,files:[]};rows.push(row);byID.set(remote.id,row)}
+    row.remote=remote;
+  }
+  return rows;
+}
+function saveSharedRecursive(remote){
+  native.rpc('sharedRecursiveSave',{bookId:remote.id,revision:remote.revision}).then(ok=>{if(ok)refreshUnifiedLibrary(true)}).catch(e=>notice(e.message));
+}
+function sharedRecursiveTile(row){
+  const n=row.remote,t=el('article','tile'),op=btn('',()=>saveSharedRecursive(n),'open'),details=el('div');
+  add(details,el('h3','',n.title),el('small','','Shared recursive · Save local copy'));
+  op.append(details);t.append(op);
+  const group=el('article','book-graph semantic-card');
+  if(n.structure){
+    try{group.append(recursivePreview(n.structure,()=>saveSharedRecursive(n)))}catch(error){console.error('Shared recursive preview',error)}
+  }
+  group.append(t);return group;
+}""")
+patch("return row.app?'Local · app copy available':'Local file'","return row.app?'Local · app copy available':row.remote?'Local · shared recursive available':'Local file'")
+patch("  return state.github?.paired&&!state.github?.dirty?'Shared library':'App library';","  return row.remote?'Shared recursive':state.github?.paired&&!state.github?.dirty?'Shared library':'App library';")
+patch("if(row.files.length===0){go(row.id);return}","if(row.files.length===0){if(row.remote)saveSharedRecursive(row.remote);else go(row.id);return}")
+patch("    if(row.app)menu.append(btn('Open app-library copy',()=>{d.close();go(row.id)},''));","    if(row.app)menu.append(btn('Open app-library copy',()=>{d.close();go(row.id)},''));\n    if(row.remote)menu.append(btn('Save shared recursive copy…',()=>{d.close();saveSharedRecursive(row.remote)},''));")
+patch("    d.append(menu);actions(d,btn('Close',()=>d.close()));","    if(row.remote)menu.append(btn('Save shared recursive copy…',()=>{d.close();saveSharedRecursive(row.remote)},''));\n    d.append(menu);actions(d,btn('Close',()=>d.close()));")
+patch("(unifiedFilter==='shared'&&row.app)","(unifiedFilter==='shared'&&(row.app||row.remote))")
+patch("    if(row.files.length){grid.append(unifiedLocalTile(row));continue}\n    const n=row.app","    if(row.files.length){grid.append(unifiedLocalTile(row));continue}\n    if(row.remote){grid.append(sharedRecursiveTile(row));continue}\n    const n=row.app")
+patch("  if(!matches.length)return;\n  section(results,'Local documents',matches.length+' books');\n  const grid=el('div','cards');for(const row of matches)grid.append(unifiedLocalTile(row));results.append(grid);","""  if(matches.length){
+    section(results,'Local documents',matches.length+' books');
+    const grid=el('div','cards');for(const row of matches)grid.append(unifiedLocalTile(row));results.append(grid);
+  }
+  const shared=unifiedRows().filter(row=>row.remote&&!row.files.length&&terms.every(t=>normalizeText([row.remote.title,row.remote.search].filter(Boolean).join(' ')).includes(t)));
+  if(shared.length){section(results,'Shared recursive documents',shared.length+' books');const grid=el('div','cards');for(const row of shared)grid.append(sharedRecursiveTile(row));results.append(grid)}""")
+patch("    const reply=await native.rpc('libraryDiscover',{});","""    const remote=await native.rpc('sharedRecursiveList',{});
+    if(epoch!==unifiedEpoch)return;
+    if(Array.isArray(remote))unifiedRemote=remote.filter(r=>r&&typeof r.id==='string'&&typeof r.title==='string'&&typeof r.revision==='string');
+    const reply=await native.rpc('libraryDiscover',{});""")
+patch("JSON.stringify([unifiedSelected,unifiedComplete,unifiedFiles])","JSON.stringify([unifiedSelected,unifiedComplete,unifiedFiles,unifiedRemote])")
+
 main.write_text(source,encoding="utf-8")
 css=source[source.index("<style>")+7:source.index("</style>")]
 # Extract precisely the two top-level graph functions, not the unrelated
