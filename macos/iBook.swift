@@ -294,6 +294,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         panel.beginSheetModal(for: window) { result in completionHandler(result == .OK ? panel.urls : nil) }
     }
     @objc func back() { command("back") }
+    @objc func palette() { command("palette") }
     @objc func newTab() { command("new") }
     @objc func tabs() { command("tabs") }
     @objc func search() { command("search") }
@@ -317,6 +318,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         let nav = NSMenu(title: "Navigate")
         for (title, action, key) in [("Back",#selector(back),"["),("New Tab",#selector(newTab),"t"),
                                      ("Show Tabs",#selector(tabs),"l"),("Search Library",#selector(search),"f"),
+                                     ("Quick Switcher",#selector(palette),"k"),
                                      ("Sync Library",#selector(sync),"r")] {
             let item = nav.addItem(withTitle: title, action: action, keyEquivalent: key)
             item.target = self

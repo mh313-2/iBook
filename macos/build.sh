@@ -38,6 +38,7 @@ s = s.replace("</style></head>", """
 Path(sys.argv[2]).write_text(s, encoding="utf-8")
 PY
 python3 macos/polish.py "$app/Resources/index.html"
+python3 macos/interactions.py "$app/Resources/index.html"
 python3 - "$app/Resources/index.html" "$tmp/interface.js" <<'PY'
 import sys
 from pathlib import Path
@@ -63,8 +64,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>iBook</string>
 <key>CFBundleDisplayName</key><string>iBook</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.7.0</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.8.0</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
