@@ -20,6 +20,8 @@ jobs:
           echo '2a510c79a0b06bec67f0d0d6fb11385de84b86804fa16c1e7e78d8b4b127fc87  iBook-Android-v0.6.1.zip' | sha256sum -c -
           unzip -q iBook-Android-v0.6.1.zip -d source
           python3 android-migration/apply.py source
+          python3 android-migration/explorer.py source
+          cp android-migration/ArchiveExplorer.java source/android/app/src/main/java/com/foliostudio/learn/
           cp android-migration/BookCatalog.java source/android/app/src/main/java/com/foliostudio/learn/
           mkdir -p source/android/app/src/test/java/com/foliostudio/learn
           cp android-migration/BookCatalogTest.java source/android/app/src/test/java/com/foliostudio/learn/
@@ -70,4 +72,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           mv app-debug.apk iBook-debug.apk
-          gh release create "debug-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" iBook-debug.apk --target "$GITHUB_SHA" --title "iBook Android 1.0.0 catalog migration" --notes "Incremental per-book GitHub cache for the configured public iBook library, portable book import/export, existing draft protection and compatibility view. Debug signing may differ from previous releases; do not uninstall an existing app without a verified backup. Native device testing pending." --prerelease
+          gh release create "debug-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" iBook-debug.apk --target "$GITHUB_SHA" --title "iBook Android 1.1.0 Explorer" --notes "User-selected Android archive folder, remembered folder access, physical folder navigation, new empty iBook creation, save existing book and import copy. No broad storage access or automatic upload. Incremental catalog and existing draft protection retained. Debug signing may differ from previous releases; do not uninstall an existing app without a verified backup. Native device testing pending." --prerelease

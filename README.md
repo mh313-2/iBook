@@ -54,6 +54,9 @@ Visible standalone document windows check their current file revision every five
 ## Android 1.0 catalog migration
 Android now uses the independent catalog for the known public shared repository on main without a token, verifying each Git blob hash and retaining cached unchanged books. Other configured repositories retain the legacy snapshot protocol. The existing application ID, state files, WorkManager job and dirty-draft safeguards are preserved. Book menu → Export iBook file uses the system save picker; Settings → Import iBook file adds a validated book to the local library and never replaces an existing identity. Imported books are local drafts, not live external-file editors. No private file uploads. Aggregate compatibility limits remain. Debug APKs built on separate hosted runners may be signed by different keys; back up and verify compatibility before installing, and never uninstall just to bypass a signing mismatch.
 
+## Android Explorer (1.1)
+Library → Explorer opens a user-selected folder via Android's Storage Access Framework. The app remembers the granted folder and lists its subfolders and .ibook files. New iBook creates an empty file in the current folder; Save shared/local book writes a portable copy; selecting a document offers explicit import as a separate editable app-library copy. Files are never silently overwritten or uploaded. Providers can restrict directory selection or writes. Direct external document editing, live linked file updates, and indexing beyond the current folder remain future work on Android. The existing app state remains unchanged by browsing.
+
 ## Build
 
 Use the [Actions page](https://github.com/mh313-2/iBook/actions) to run the platform-specific workflow.
