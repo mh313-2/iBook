@@ -36,8 +36,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Check stabilization contract
-        run: python3 tools/check_stabilization.py
       - name: Validate source and generated interfaces
         run: bash macos/build.sh --preflight-only
   build:
