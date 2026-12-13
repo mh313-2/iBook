@@ -1,0 +1,19 @@
+name: Diagnose macOS runner allocation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/diagnose-macos.yml'
+permissions: {}
+jobs:
+  runner-only:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - name: Confirm runner starts without any repository code
+        run: |
+          echo "Runner acquired; no checkout, dependencies, app code or secrets involved."
+          uname -m
+          sw_vers
+          xcodebuild -version

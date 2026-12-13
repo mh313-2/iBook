@@ -22,9 +22,8 @@ jobs:
         run: bash macos/build.sh --preflight-only
   build:
     needs: preflight
-    # Standard Intel runner avoids retrying the same ARM runner pool.
-    # The build script still cross-compiles and verifies both architectures.
-    runs-on: macos-15-intel
+    # Standard Apple Silicon macOS 26 runner; the binary remains universal.
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
