@@ -368,7 +368,7 @@ private final class ExplorerModel: ObservableObject {
     private var sharedDigests:[String:String]=[:]
     @Published var managedBindings:[String:String]=[:]
     @Published var remoteDigests:[String:String]=[:]
-    private var remoteBooks:[String:[String:Any]]=[:]
+    private var remoteFiles:[String:Data]=[:]
     private var sourceBooks:[String:[String:Any]]=[:]
     private let supported:Set<String>=["pdf","epub","txt","md","rtf","rtfd","html","htm","docx","pptx","xlsx","png","jpg","jpeg","webp","gif","csv","ibook"]
     init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void,showLibrary:@escaping()->Void,restoreArchive:Bool=true) {
@@ -397,9 +397,6 @@ private final class ExplorerModel: ObservableObject {
     }
     func refreshBooks() {
         refreshManaged()
-        let enabled=UserDefaults.standard.object(forKey:"publicSyncEnabled") as? Bool ?? true
-        sharedMixed=enabled ? (try? MixedCatalogSnapshot.load(root:root)):nil
-        sharedRecursive=sharedMixed?.recursiveEntries ?? []
         do {
             let data=try Data(contentsOf:root.appendingPathComponent("state.json"))
             guard data.count<=12*1024*1024,let state=try JSONSerialization.jsonObject(with:data) as? [String:Any],
@@ -414,8 +411,16 @@ private final class ExplorerModel: ObservableObject {
     }
     func refreshManaged(){
         let manager=ManagedArchive(dataRoot:root)
-        remoteBooks=manager.cachedRemote()
-        remoteDigests=remoteBooks.compactMapValues{try? ArchiveIndex.digest($0)}
+        let enabled=UserDefaults.standard.object(forKey:"publicSyncEnabled") as? Bool ?? true
+        sharedMixed=enabled ? (try? MixedCatalogSnapshot.load(root:root)):nil
+        sharedRecursive=sharedMixed?.recursiveEntries ?? []
+        // Use the complete verified snapshot. Do not mix revisions from two
+        // caches or link files while synchronization is disconnected.
+        remoteFiles=sharedMixed?.blobs ?? [:]
+        remoteDigests=remoteFiles.compactMapValues{raw in
+            guard let doc=try? ArchiveDocument(data:raw) else{return nil}
+            return try? ArchiveIndex.digest(doc.contents)
+        }
         if let archive=archiveRoot {
             do{managedBindings=try manager.bindings(root:archive)}
             catch{managedBindings=[:];issue=ExplorerIssue(error.localizedDescription)}
@@ -430,14 +435,17 @@ private final class ExplorerModel: ObservableObject {
             issue=ExplorerIssue("Wait for a complete archive scan, then try again.");return
         }
         refreshManaged()
-        guard let remote=remoteBooks[record.id] else{issue=ExplorerIssue("No verified GitHub copy yet. Synchronize iBook first.");return}
+        guard let remote=remoteFiles[record.id] else{issue=ExplorerIssue("No verified GitHub copy yet. Synchronize iBook first.");return}
         let alert=NSAlert()
         alert.messageText="Link this file to GitHub updates?"
         alert.informativeText="Future verified updates will replace this book in its existing Finder location only if it has not changed locally. A backup is kept before each update. No local content is uploaded. You can unlink at any time."
         alert.addButton(withTitle:"Link File");alert.addButton(withTitle:"Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else{return}
         do{
-            try ManagedArchive(dataRoot:root).enroll(root:archive,record:record,index:archiveIndex,remote:remote)
+            // Revalidate the shared revision after the confirmation.
+            refreshManaged()
+            guard archiveRoot==archive,remoteFiles[record.id]==remote else{throw ExplorerIssue("Shared revision or archive changed; review and link again")}
+            try ManagedArchive(dataRoot:root).enroll(root:archive,record:record,index:archiveIndex,remoteData:remote)
             refreshManaged()
         }catch{issue=ExplorerIssue(error.localizedDescription)}
     }

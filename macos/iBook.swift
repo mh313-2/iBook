@@ -281,7 +281,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                     self.lastReused=fetched.reused
                     self.checked=Int(Date().timeIntervalSince1970*1000)
                     self.lastError=nil
-                    self.scheduleManagedUpdate(library:fetched.library,generation:started)
+                    self.scheduleManagedUpdate(snapshot:mixed.snapshot,generation:started)
                     self.web?.evaluateJavaScript("window.folioLibraryForeground && window.folioLibraryForeground()",completionHandler:nil)
                     finish(.success(true))
                 }catch{
@@ -291,11 +291,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             }
         }
     }
-    private func scheduleManagedUpdate(library:[String:Any],generation started:Int) {
+    private func scheduleManagedUpdate(snapshot:MixedCatalogSnapshot,generation started:Int) {
         guard !managedBusy,let archive=ManagedArchive.selectedRoot() else{return}
         let manager=ManagedArchive(dataRoot:root)
-        guard let bindings=try? manager.bindings(root:archive),!bindings.isEmpty,
-              let remote=try? ManagedArchive.remoteBooks(library) else{return}
+        guard let bindings=try? manager.bindings(root:archive),!bindings.isEmpty else{return}
         managedBusy=true
         DispatchQueue.global(qos:.utility).async { [weak self] in
             let index=ArchiveIndex.scan(root:archive)
@@ -303,8 +302,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 guard let self=self else{return}
                 self.managedBusy=false
                 guard self.enabled,self.generation==started,ManagedArchive.selectedRoot()==archive,
-                      self.snapshot?["digest"] as? String == (try? ArchiveIndex.digest(library)) else{return}
-                do{self.lastManaged=try manager.apply(root:archive,index:index,remote:remote)}
+                      self.mixedSnapshot?.manifest==snapshot.manifest else{return}
+                // The full manifest is required: recursive-only updates do
+                // not change the digest of the legacy projection.
+                do{self.lastManaged=try manager.apply(root:archive,index:index,remoteFiles:snapshot.blobs)}
                 catch{self.lastManaged=ManagedSyncReport(updated:0,unchanged:0,blocked:bindings.count,messages:[error.localizedDescription])}
             }
         }
@@ -913,6 +914,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
         try catalogSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try mixedCatalogSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try managedArchiveSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
+        try recursiveManagedSelfTest()
         exit(0)
     } catch {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
