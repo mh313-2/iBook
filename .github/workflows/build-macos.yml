@@ -1,6 +1,17 @@
 name: Build iBook macOS
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish a new testing release (requires owner acceptance)'
+        type: boolean
+        default: false
+      acceptance_ref:
+        description: 'Owner approval record or issue URL; required for publication'
+        type: string
+        default: ''
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     paths:
@@ -8,6 +19,12 @@ on:
       - 'shared/**'
       - '.github/workflows/build-macos.yml'
       - 'iBook-Android-v0.6.1.zip'
+      - 'docs/**'
+      - 'tools/check_stabilization.py'
+      - 'AGENTS.md'
+      - 'CONTRIBUTING.md'
+      - 'README.md'
+      - 'project-state.json'
 permissions:
   contents: read
 jobs:
@@ -18,6 +35,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check stabilization contract
+        run: python3 tools/check_stabilization.py
       - name: Validate source and generated interfaces
         run: bash macos/build.sh --preflight-only
   build:
@@ -44,6 +64,7 @@ jobs:
             dist/iBook-macOS-universal.zip.sha256
           if-no-files-found: error
   release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -56,6 +77,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          ACCEPTANCE_REF: ${{ inputs.acceptance_ref }}
         run: |
+          test -n "$ACCEPTANCE_REF" || { echo 'Owner acceptance record required'; exit 1; }
           sha256sum -c <(sed 's|dist/||' iBook-macOS-universal.zip.sha256)
-          gh release create "macos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" iBook-macOS-universal.zip iBook-macOS-universal.zip.sha256 --target "$GITHUB_SHA" --title "iBook macOS 1.17.1 responsiveness and safe launch" --notes "Universal app (Apple Silicon and Intel), macOS 12+. Ad-hoc signed, not notarized. Explorer adds a visible Add iBook menu inside actual folders: create local books, create from self-contained HTML, import iBook files, and save shared books directly to the current folder. Includes local creation and no-overwrite tests. Standalone documents now support direct chapter and lesson creation, HTML import and edits, rename, reorder and removal, with acknowledged file saves and backups. New empty books have no automatic chapter. Live on-disk revision checks, deferred reload during lessons and edits, unchanged-frame preservation, stale-revision save protection and persistent per-book workspaces. Unified main Library and Mac sidebar discover real archive documents, deduplicate stable identities, and open actual local files without importing. All/Local/Shared-app filters and archive title search. No shared library bridge or GitHub upload. Existing managed synchronization retained. Collection metadata is local to this Mac. Includes 1.0 recovery and regression tests. Same public GitHub library as Android. New local version-2 recursive iBooks, arbitrary-depth folders within bounded validation limits, standalone HTML roots, graph-first previews, actual file creation and editing, path-preserving main Library discovery, legacy v1 compatibility, atomic revision-checked saves and recovery tests. Mac downloads the mixed-version catalog, validates all documents and retains exact bytes in an atomic offline checkpoint. Recursive shared cards support graph or cover previews and explicit local copy saving. Explicitly linked v1 and v2 documents now receive verified exact-byte updates in their existing locations, only after complete archive discovery and baseline matching. Format changes, local edits, duplicate identities and missing files block replacement. Exact prior bytes are verified in recovery backups before each atomic update. No upload or automatic enrollment. New editor is an initial implementation, not full legacy workspace parity. Streamlined recursive editor: single folder creation toolbar, no duplicate empty-state controls, Finder HTML selection before the cover form, form-based summary covers with live previews and optional advanced HTML source editing. WebKit integration tests use a synthetic selected HTML fixture through the native importer. Integrated Explorer workspace hosts existing legacy and recursive editors as live document tabs, with persistent file-browser state, visible physical paths, context-specific controls and optional separate windows. Includes native WebKit host transition tests. Explorer folder listing and recurring managed catalog metadata validation run off the main thread; stale results are discarded. Shift at launch or --safe-launch skips automatic workspace and archive restoration and disables sync for that session without overwriting the workspace checkpoint. Native freeze cause has not been confirmed by a process sample. Manual Finder interaction testing pending." --prerelease
+          gh release create "macos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" iBook-macOS-universal.zip iBook-macOS-universal.zip.sha256 --target "$GITHUB_SHA" --title "iBook macOS stabilization baseline 1.16.0 (30)" --notes "Verified universal testing build. Original owner-approved binary: macos-49109000374-1. Acceptance: $ACCEPTANCE_REF. Ad-hoc signed, not notarized. See docs/START_HERE.md and docs/TESTING.md." --prerelease

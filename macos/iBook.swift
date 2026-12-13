@@ -165,7 +165,6 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     var localDiscoveryRoot:URL?
     var localRecords:[String:ArchiveBookRecord]=[:]
     var enabled: Bool
-    let safeLaunch:Bool
     var snapshot: [String: Any]?
     var mixedSnapshot:MixedCatalogSnapshot?
     var checked: Int?
@@ -184,25 +183,23 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: config)
     }()
-    init(index: URL,safeLaunch:Bool=false) throws {
+    init(index: URL) throws {
         self.index = index
-        self.safeLaunch=safeLaunch
         root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                             appropriateFor: nil, create: true).appendingPathComponent("iBook", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var recoveryNotice: String?
         do {
-            if !safeLaunch,try applyPendingRecovery(in: root) {
+            if try applyPendingRecovery(in: root) {
                 UserDefaults.standard.set(false, forKey: "publicSyncEnabled")
                 recoveryNotice = "Your recovery backup was restored. GitHub sync is paused; review your library before reconnecting in AI Studio."
             }
         } catch {
             recoveryNotice = "Recovery could not be applied: " + error.localizedDescription + ". Your prior state was not overwritten by an invalid backup. Check the local data folder."
         }
-        enabled = !safeLaunch && (UserDefaults.standard.object(forKey: "publicSyncEnabled") as? Bool ?? true)
+        enabled = UserDefaults.standard.object(forKey: "publicSyncEnabled") as? Bool ?? true
         super.init()
         self.recoveryNotice = recoveryNotice
-        if safeLaunch{return}
         mixedSnapshot=try? MixedCatalogSnapshot.load(root:root)
         if let data = try? Data(contentsOf: file("remote.json")), data.count <= maxState,
            let saved = try? object(data), saved["repo"] as? String == repository,
@@ -284,7 +281,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                     self.lastReused=fetched.reused
                     self.checked=Int(Date().timeIntervalSince1970*1000)
                     self.lastError=nil
-                    self.scheduleManagedUpdate(snapshot:mixed.snapshot,generation:started)
+                    self.scheduleManagedUpdate(library:fetched.library,generation:started)
                     self.web?.evaluateJavaScript("window.folioLibraryForeground && window.folioLibraryForeground()",completionHandler:nil)
                     finish(.success(true))
                 }catch{
@@ -294,10 +291,11 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             }
         }
     }
-    private func scheduleManagedUpdate(snapshot:MixedCatalogSnapshot,generation started:Int) {
+    private func scheduleManagedUpdate(library:[String:Any],generation started:Int) {
         guard !managedBusy,let archive=ManagedArchive.selectedRoot() else{return}
         let manager=ManagedArchive(dataRoot:root)
-        guard let bindings=try? manager.bindings(root:archive),!bindings.isEmpty else{return}
+        guard let bindings=try? manager.bindings(root:archive),!bindings.isEmpty,
+              let remote=try? ManagedArchive.remoteBooks(library) else{return}
         managedBusy=true
         DispatchQueue.global(qos:.utility).async { [weak self] in
             let index=ArchiveIndex.scan(root:archive)
@@ -305,10 +303,8 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 guard let self=self else{return}
                 self.managedBusy=false
                 guard self.enabled,self.generation==started,ManagedArchive.selectedRoot()==archive,
-                      self.mixedSnapshot?.manifest==snapshot.manifest else{return}
-                // The full manifest is required: recursive-only updates do
-                // not change the digest of the legacy projection.
-                do{self.lastManaged=try manager.apply(root:archive,index:index,remoteFiles:snapshot.blobs)}
+                      self.snapshot?["digest"] as? String == (try? ArchiveIndex.digest(library)) else{return}
+                do{self.lastManaged=try manager.apply(root:archive,index:index,remote:remote)}
                 catch{self.lastManaged=ManagedSyncReport(updated:0,unchanged:0,blocked:bindings.count,messages:[error.localizedDescription])}
             }
         }
@@ -452,7 +448,6 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
                 guard enabled, let snapshot = snapshot else { throw problem("No downloaded GitHub copy yet") }
                 finish(.success(snapshot))
             case "configure":
-                guard !safeLaunch else{throw problem("Restart normally to enable GitHub synchronization.")}
                 guard args["repo"] as? String == repository, args["branch"] as? String == branch,
                       (args["token"] as? String ?? "").isEmpty else {
                     throw problem("This Mac build supports your public iBook library on main. Leave token empty.")
@@ -532,14 +527,12 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     var recursiveWindows:[URL:RecursiveDocumentWindow]=[:]
     var pendingDocuments: [URL] = []
     var launchReady = false
-    private var safeLaunch=false
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
             guard let index = Bundle.main.url(forResource: "index", withExtension: "html") else {
                 throw problem("Missing application interface")
             }
-            safeLaunch=CommandLine.arguments.contains("--safe-launch") || NSEvent.modifierFlags.contains(.shift)
-            bridge = try Bridge(index:index,safeLaunch:safeLaunch)
+            bridge = try Bridge(index: index)
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .default()
             config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -582,14 +575,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             web.loadFileURL(index, allowingReadAccessTo: index.deletingLastPathComponent())
             NSApp.activate(ignoringOtherApps: true)
             launchReady = true
-            if !safeLaunch,FileManager.default.fileExists(atPath:bridge.root.appendingPathComponent("workspace-v1.json").path){
-                DispatchQueue.main.async{[weak self] in
-                    guard let self=self,self.explorer==nil else{return}
-                    self.ensureExplorer()
-                    _=self.explorer?.restore(appearance:self.window.appearance,open:{[weak self] url in self?.openDocument(url)})
-                }
+            if FileManager.default.fileExists(atPath:bridge.root.appendingPathComponent("workspace-v1.json").path){
+                ensureExplorer()
+                _=explorer?.restore(appearance:window.appearance,open:{[weak self] url in self?.openDocument(url)})
             }
-            if safeLaunch{window.title="iBook — Safe Launch"}
             let queued = pendingDocuments
             pendingDocuments.removeAll()
             for url in queued { openDocument(url) }
@@ -815,7 +804,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             }, showLibrary:{[weak self] in
                 guard let self=self,let window=self.window else{return}
                 presentReaderWindow(window);self.explorer?.hide()
-            },restoreArchive:!safeLaunch,preserveCheckpoint:safeLaunch)
+            })
         }
     }
     @objc func showExplorer() {
@@ -924,7 +913,6 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--self-test" {
         try catalogSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try mixedCatalogSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
         try managedArchiveSelfTest(seed: URL(fileURLWithPath: CommandLine.arguments[2]))
-        try recursiveManagedSelfTest()
         exit(0)
     } catch {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))

@@ -93,33 +93,21 @@ struct ManagedArchive {
         }
         return target
     }
-    // Retain the old API for legacy regression tests and callers.
     func enroll(root:URL,record:ArchiveBookRecord,index:ArchiveIndex,remote:[String:Any]) throws {
-        try enroll(root:root,record:record,index:index,remoteData:IBookDocument(book:remote).data())
-    }
-    func enroll(root:URL,record:ArchiveBookRecord,index:ArchiveIndex,remoteData:Data) throws {
         guard index.complete,index.byID[record.id]?.count==1 else{throw ExplorerIssue("Complete the scan and resolve duplicate IDs before linking")}
-        // The confirmation dialog can remain open while Finder changes files.
-        let fresh=ArchiveIndex.scan(root:root)
-        guard fresh.complete,let copies=fresh.byID[record.id],copies.count==1,copies.first?.url==record.url else{throw ExplorerIssue("Archive changed; refresh and resolve any duplicate identities before linking")}
         let url=try checkedURL(record.url,root:root)
-        let doc=try ArchiveDocument(url:url)
-        let incoming=try ArchiveDocument(data:remoteData)
-        let digest=try ArchiveIndex.digest(doc.contents)
-        let remoteDigest=try ArchiveIndex.digest(incoming.contents)
-        guard doc.id==record.id,incoming.id==doc.id,doc.version==record.version,doc.version==incoming.version,digest==remoteDigest else{throw ExplorerIssue("The file must match the last verified GitHub version and format before it can be linked. No files were changed.")}
+        guard record.version==1 else{throw ExplorerIssue("Recursive documents are local-only until the shared catalog supports version 2")}
+        let doc=try IBookDocument(url:url)
+        let incoming=try IBookDocument(book:remote)
+        let digest=try ArchiveIndex.digest(doc.book)
+        let remoteDigest=try ArchiveIndex.digest(incoming.book)
+        guard doc.id==record.id,incoming.id==doc.id,digest==remoteDigest else{throw ExplorerIssue("The file must match the last verified GitHub version before it can be linked. No files were changed.")}
         try set(root:root,id:doc.id,digest:digest)
     }
     func unenroll(root:URL,id:String) throws {try set(root:root,id:id,digest:nil)}
     // Called only after a successful catalog fetch. All writes are restricted to
     // explicitly enrolled IDs and a complete scan of the selected archive.
     func apply(root:URL,index:ArchiveIndex,remote:[String:[String:Any]]) throws -> ManagedSyncReport {
-        let files=try remote.mapValues{try IBookDocument(book:$0).data()}
-        return try apply(root:root,index:index,remoteFiles:files)
-    }
-    // Production callers supply exact bytes from a fully validated mixed catalog.
-    // No implicit format migration or conversion is performed.
-    func apply(root:URL,index:ArchiveIndex,remoteFiles:[String:Data]) throws -> ManagedSyncReport {
         let bindings=try bindings(root:root)
         var report=ManagedSyncReport()
         guard !bindings.isEmpty else{return report}
@@ -130,10 +118,9 @@ struct ManagedArchive {
         for (id,baseline) in bindings {
             do {
                 guard let copies=grouped[id],copies.count==1,let record=copies.first else{throw ExplorerIssue("Missing or duplicate file")}
-                guard let replacement=remoteFiles[id] else{throw ExplorerIssue("No current GitHub counterpart")}
-                let incoming=try ArchiveDocument(data:replacement)
-                guard incoming.id==id,incoming.version==record.version else{throw ExplorerIssue("Shared format or identity changed; automatic migration is not permitted")}
-                let newDigest=try ArchiveIndex.digest(incoming.contents)
+                guard let book=remote[id] else{throw ExplorerIssue("No current GitHub counterpart")}
+                let incoming=try IBookDocument(book:book)
+                let newDigest=try ArchiveIndex.digest(book)
                 let url=try checkedURL(record.url,root:root)
                 // Recheck the actual bytes inside a coordinated write. Finder
                 // moves and cooperating editors cannot interleave this change.
@@ -144,21 +131,21 @@ struct ManagedArchive {
                 coordinator.coordinate(writingItemAt:url,options:.forReplacing,error:&coordinationError){ coordinated in
                     do{
                         let target=try checkedURL(coordinated,root:root)
-                        let current=try ArchiveDocument(url:target)
-                        let digest=try ArchiveIndex.digest(current.contents)
-                        guard current.id==id,incoming.id==id,current.version==incoming.version else{throw ExplorerIssue("Book identity or format changed")}
+                        let current=try IBookDocument(url:target)
+                        let digest=try ArchiveIndex.digest(current.book)
+                        guard current.id==id,incoming.id==id else{throw ExplorerIssue("Book identity changed")}
                         if digest==newDigest {return}
                         guard digest==baseline else{throw ExplorerIssue("Local changes; automatic replacement paused")}
                         let original=try Data(contentsOf:target)
-                        let originalDoc=try ArchiveDocument(data:original)
-                        guard originalDoc.id==id,originalDoc.version==incoming.version,try ArchiveIndex.digest(originalDoc.contents)==baseline else{throw ExplorerIssue("File changed during update")}
+                        let originalDoc=try IBookDocument(data:original)
+                        guard originalDoc.id==id,try ArchiveIndex.digest(originalDoc.book)==baseline else{throw ExplorerIssue("File changed during update")}
+                        let replacement=try incoming.data()
                         let backups=dataRoot.appendingPathComponent("managed-book-backups",isDirectory:true)
                         try FileManager.default.createDirectory(at:backups,withIntermediateDirectories:true)
                         let backup=backups.appendingPathComponent(id+"-"+UUID().uuidString+".ibook")
                         try original.write(to:backup,options:.withoutOverwriting)
-                        guard try Data(contentsOf:backup)==original,try Data(contentsOf:target)==original else{throw ExplorerIssue("Backup verification failed or file changed while creating backup")}
+                        guard try Data(contentsOf:target)==original else{throw ExplorerIssue("File changed while creating backup")}
                         try replacement.write(to:target,options:.atomic)
-                        guard try Data(contentsOf:target)==replacement else{throw ExplorerIssue("Written revision verification failed; original recovery copy retained")}
                         didUpdate=true
                     }catch{writeError=error}
                 }
@@ -218,69 +205,4 @@ func managedArchiveSelfTest(seed:URL) throws {
     try manager.unenroll(root:base,id:doc.id)
     guard try manager.bindings(root:base).isEmpty else{throw ExplorerIssue("Unlink failed")}
     print("PASS: explicit enrollment, moved-file update, backup, local edit protection, duplicate blocking and unlink")
-}
-
-
-// Fixtures exercise the same version-aware writer used by the real catalog,
-// including exact-byte updates and recovery of a previously committed baseline.
-func recursiveManagedSelfTest()throws{
-    let fm=FileManager.default,base=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true).resolvingSymlinksInPath()
-    let archive=base.appendingPathComponent("Archive",isDirectory:true),privateRoot=base.appendingPathComponent("Private",isDirectory:true)
-    try fm.createDirectory(at:archive,withIntermediateDirectories:true)
-    try fm.createDirectory(at:privateRoot,withIntermediateDirectories:true)
-    defer{try? fm.removeItem(at:base)}
-    let leaf:[String:Any]=["id":"sync-leaf","title":"Lesson","kind":"document","html":"<p>First</p>","preview":["kind":"summary-cover","mode":"equation","summary":"A relationship","keyEquation":"x = y"]]
-    let tree=try RecursiveBook(root:["id":"sync-root","title":"Recursive sync","kind":"container","children":[["id":"sync-folder","title":"Nested","kind":"container","children":[leaf]]]])
-    let raw=try tree.data(),original=archive.appendingPathComponent("Original.ibook")
-    try raw.write(to:original)
-    let manager=ManagedArchive(dataRoot:privateRoot)
-    var next=tree.root;next["title"]="Shared revision two"
-    let revised=try RecursiveBook(root:next)
-    // Deliberately noncanonical formatting: the verified download must be
-    // written byte-for-byte, not re-serialized into another envelope.
-    let replacement=try JSONSerialization.data(withJSONObject:["format":"com.foliostudio.ibook.document","version":2,"root":revised.root],options:[.sortedKeys])
-    var scan=ArchiveIndex.scan(root:archive)
-    guard scan.complete,let record=scan.records.first,record.version==2 else{throw ExplorerIssue("Missing recursive managed fixture")}
-    let skipped=try manager.apply(root:archive,index:scan,remoteFiles:[tree.id:replacement])
-    guard skipped.updated==0,try Data(contentsOf:original)==raw else{throw ExplorerIssue("Unlinked recursive file changed")}
-    var rejected=false
-    do{try manager.enroll(root:archive,record:record,index:scan,remoteData:replacement)}catch{rejected=true}
-    guard rejected else{throw ExplorerIssue("Unequal recursive enrollment accepted")}
-    try manager.enroll(root:archive,record:record,index:scan,remoteData:raw)
-    let sub=archive.appendingPathComponent("Moved",isDirectory:true)
-    try fm.createDirectory(at:sub,withIntermediateDirectories:true)
-    let moved=sub.appendingPathComponent("Renamed.ibook");try fm.moveItem(at:original,to:moved)
-    scan=ArchiveIndex.scan(root:archive)
-    var partial=scan;partial.complete=false
-    let blocked=try manager.apply(root:archive,index:partial,remoteFiles:[tree.id:replacement])
-    guard blocked.blocked==1,try Data(contentsOf:moved)==raw else{throw ExplorerIssue("Incomplete recursive scan allowed update")}
-    let updated=try manager.apply(root:archive,index:scan,remoteFiles:[tree.id:replacement])
-    guard updated.updated==1,try Data(contentsOf:moved)==replacement,!fm.fileExists(atPath:original.path) else{throw ExplorerIssue("Recursive moved-file exact update failed: "+updated.messages.joined(separator:"; "))}
-    let backups=try fm.contentsOfDirectory(at:privateRoot.appendingPathComponent("managed-book-backups"),includingPropertiesForKeys:nil)
-    guard backups.count==1,try Data(contentsOf:backups[0])==raw else{throw ExplorerIssue("Recursive exact recovery copy missing")}
-    scan=ArchiveIndex.scan(root:archive)
-    let current=try manager.apply(root:archive,index:scan,remoteFiles:[tree.id:replacement])
-    guard current.unchanged==1,current.updated==0 else{throw ExplorerIssue("Unchanged recursive revision rewritten")}
-    // Reject a new format even if root ID happens to match.
-    let wrong=try IBookDocument(book:["id":tree.id,"title":"Wrong format","chapters":[] as [[String:Any]]]).data()
-    let format=try manager.apply(root:archive,index:scan,remoteFiles:[tree.id:wrong])
-    guard format.blocked==1,try Data(contentsOf:moved)==replacement else{throw ExplorerIssue("Format replacement accepted")}
-    // Local nested edit, not just root title, must block a later update.
-    var editedLeaf=leaf;editedLeaf["html"]="<p>Local edit</p>"
-    var edited=revised.root;edited["children"]=[["id":"sync-folder","title":"Nested","kind":"container","children":[editedLeaf]]]
-    let local=try RecursiveBook(root:edited).data();try local.write(to:moved,options:.atomic)
-    next["title"]="Shared revision three"
-    let third=try RecursiveBook(root:next).data()
-    scan=ArchiveIndex.scan(root:archive)
-    let conflict=try manager.apply(root:archive,index:scan,remoteFiles:[tree.id:third])
-    guard conflict.blocked==1,try Data(contentsOf:moved)==local else{throw ExplorerIssue("Nested local edit overwritten")}
-    let duplicate=sub.appendingPathComponent("Duplicate.ibook");try local.write(to:duplicate)
-    let dup=try manager.apply(root:archive,index:ArchiveIndex.scan(root:archive),remoteFiles:[tree.id:third])
-    guard dup.blocked==1,try Data(contentsOf:moved)==local,try Data(contentsOf:duplicate)==local else{throw ExplorerIssue("Recursive duplicates were not protected")}
-    try fm.removeItem(at:duplicate);try fm.removeItem(at:moved)
-    let missing=try manager.apply(root:archive,index:ArchiveIndex.scan(root:archive),remoteFiles:[tree.id:third])
-    guard missing.blocked==1,!fm.fileExists(atPath:moved.path) else{throw ExplorerIssue("Missing linked file recreated")}
-    try manager.unenroll(root:archive,id:tree.id)
-    guard try manager.bindings(root:archive).isEmpty else{throw ExplorerIssue("Recursive unlink failed")}
-    print("PASS: recursive managed sync, explicit matching enrollment, moved file exact bytes, verified recovery, unchanged revision, incomplete scan, format mismatch, nested local edits, duplicates, missing files and unlink")
 }

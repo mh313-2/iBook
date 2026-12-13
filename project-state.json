@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "phase": "stabilization",
+  "featureFreeze": true,
+  "platform": "macOS",
+  "android": "paused",
+  "baseline": {
+    "version": "1.16.0",
+    "build": "30",
+    "sourceCommit": "aa715ce36afcd36328387dd9a2941911b7397769",
+    "releaseTag": "macos-49109000374-1",
+    "workflowRun": 49109000374,
+    "runner": "macos-26",
+    "manualAcceptance": "owner selected version 1.16.0 (30); additional visual and hardware regression matrix pending"
+  },
+  "archived": {
+    "branch": "archive/1.17.1-before-stabilization",
+    "commit": "4f543fd93ff2a615169097f76083cf72fc6661f9"
+  },
+  "library": {
+    "repository": "mh313-2/iBook-s-Library",
+    "commit": "277b5e41ba9b868aa226b965c2f3492e7292a80c",
+    "publishedRecursive": false
+  },
+  "lockedPaths": [
+    "macos",
+    "shared",
+    "android-migration",
+    "iBook-Android-v0.6.1.zip",
+    ".github/workflows/build-apk.yml"
+  ],
+  "next": "Complete reproducible baseline validation and user-approved visual acceptance; then propose isolated maintenance PRs.",
+  "docs": [
+    "docs/START_HERE.md",
+    "docs/ARCHITECTURE.md",
+    "docs/UI_CONTRACT.md",
+    "docs/ENGINEERING.md",
+    "docs/TESTING.md",
+    "docs/OPERATIONS.md",
+    "docs/ROADMAP.md",
+    "docs/HISTORY.md",
+    "docs/DECISIONS.md",
+    "CONTRIBUTING.md",
+    "AGENTS.md"
+  ]
+}
