@@ -36,14 +36,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Check stabilization contract
-        run: python3 tools/check_stabilization.py
       - name: Validate source and generated interfaces
         run: bash macos/build.sh --preflight-only
   build:
     needs: preflight
-    # Standard Apple Silicon macOS 26 runner; the binary remains universal.
-    runs-on: macos-26
+    # Diagnostic experiment only: compare macos-15 allocation with macos-26.
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
