@@ -320,9 +320,17 @@ private final class ExplorerModel: ObservableObject {
     @Published var books:[ExplorerBook]=[]
     @Published var sharedRecursive:[CatalogEntry]=[]
     private var sharedMixed:MixedCatalogSnapshot?
+    private let metadataQueue=DispatchQueue(label:"ibook.explorer.metadata",qos:.utility)
+    private var metadataGeneration=0
+    private var metadataBusy=false
+    private var metadataPending=false
+    private let safeLaunch:Bool
     @Published var location:ExplorerLocation = .library {didSet{onCheckpointChanged?();scheduleFileSearch()}}
     @Published var archiveRoot:URL?
     @Published var diskItems:[ExplorerItem]=[]
+    @Published var loadingFolder=false
+    private var folderGeneration=0
+    private let folderQueue=DispatchQueue(label:"ibook.explorer.folders",qos:.userInitiated)
     @Published var query="" {didSet{onCheckpointChanged?();if oldValue != query{scheduleFileSearch()}}}
     @Published var fileSearchScope="Archive" {didSet{if oldValue != fileSearchScope{scheduleFileSearch()}}}
     @Published var fileSearchResult=ExplorerFileSearch.Result()
@@ -371,8 +379,8 @@ private final class ExplorerModel: ObservableObject {
     private var remoteFiles:[String:Data]=[:]
     private var sourceBooks:[String:[String:Any]]=[:]
     private let supported:Set<String>=["pdf","epub","txt","md","rtf","rtfd","html","htm","docx","pptx","xlsx","png","jpg","jpeg","webp","gif","csv","ibook"]
-    init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void,showLibrary:@escaping()->Void,restoreArchive:Bool=true) {
-        self.root=root;self.openBook=openBook;self.openDocument=openDocument;self.showLibrary=showLibrary
+    init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void,showLibrary:@escaping()->Void,restoreArchive:Bool=true,safeLaunch:Bool=false) {
+        self.root=root;self.openBook=openBook;self.openDocument=openDocument;self.showLibrary=showLibrary;self.safeLaunch=safeLaunch
         let file=root.appendingPathComponent("collections.json")
         if FileManager.default.fileExists(atPath:file.path) {
             do {
@@ -409,22 +417,38 @@ private final class ExplorerModel: ObservableObject {
             }
         } catch {issue=ExplorerIssue("Could not read the last saved iBook library: "+error.localizedDescription)}
     }
+    private var syncAvailable:Bool{!safeLaunch && (UserDefaults.standard.object(forKey:"publicSyncEnabled") as? Bool ?? true)}
     func refreshManaged(){
-        let manager=ManagedArchive(dataRoot:root)
-        let enabled=UserDefaults.standard.object(forKey:"publicSyncEnabled") as? Bool ?? true
-        sharedMixed=enabled ? (try? MixedCatalogSnapshot.load(root:root)):nil
-        sharedRecursive=sharedMixed?.recursiveEntries ?? []
-        // Use the complete verified snapshot. Do not mix revisions from two
-        // caches or link files while synchronization is disconnected.
-        remoteFiles=sharedMixed?.blobs ?? [:]
-        remoteDigests=remoteFiles.compactMapValues{raw in
-            guard let doc=try? ArchiveDocument(data:raw) else{return nil}
-            return try? ArchiveIndex.digest(doc.contents)
+        metadataGeneration+=1
+        if !syncAvailable{
+            sharedMixed=nil;sharedRecursive=[];remoteFiles=[:];remoteDigests=[:]
         }
-        if let archive=archiveRoot {
-            do{managedBindings=try manager.bindings(root:archive)}
-            catch{managedBindings=[:];issue=ExplorerIssue(error.localizedDescription)}
-        }else{managedBindings=[:]}
+        if metadataBusy{metadataPending=true;return}
+        metadataBusy=true;metadataPending=false
+        let generation=metadataGeneration,root=self.root,archive=archiveRoot,enabled=syncAvailable
+        metadataQueue.async{[weak self] in
+            let snapshot=enabled ? (try? MixedCatalogSnapshot.load(root:root)):nil
+            let files=snapshot?.blobs ?? [:]
+            let digests=files.compactMapValues{raw -> String? in
+                guard let doc=try? ArchiveDocument(data:raw) else{return nil}
+                return try? ArchiveIndex.digest(doc.contents)
+            }
+            var bindings:[String:String]=[:],error:String?
+            if let archive=archive{
+                do{bindings=try ManagedArchive(dataRoot:root).bindings(root:archive)}
+                catch let failure{error=failure.localizedDescription}
+            }
+            DispatchQueue.main.async{[weak self] in
+                guard let self=self else{return}
+                self.metadataBusy=false
+                if self.metadataGeneration==generation,self.archiveRoot==archive,self.syncAvailable==enabled{
+                    self.sharedMixed=snapshot;self.sharedRecursive=snapshot?.recursiveEntries ?? []
+                    self.remoteFiles=files;self.remoteDigests=digests;self.managedBindings=bindings
+                    if let error=error{self.issue=ExplorerIssue(error)}
+                }
+                if self.metadataPending{self.refreshManaged()}
+            }
+        }
     }
     func record(for item:ExplorerItem)->ArchiveBookRecord? {
         guard let url=item.url else{return nil}
@@ -443,8 +467,7 @@ private final class ExplorerModel: ObservableObject {
         guard alert.runModal() == .alertFirstButtonReturn else{return}
         do{
             // Revalidate the shared revision after the confirmation.
-            refreshManaged()
-            guard archiveRoot==archive,remoteFiles[record.id]==remote else{throw ExplorerIssue("Shared revision or archive changed; review and link again")}
+            guard syncAvailable,archiveRoot==archive,let verified=try MixedCatalogSnapshot.load(root:root),verified.blobs[record.id]==remote else{throw ExplorerIssue("Shared revision or archive changed; review and link again")}
             try ManagedArchive(dataRoot:root).enroll(root:archive,record:record,index:archiveIndex,remoteData:remote)
             refreshManaged()
         }catch{issue=ExplorerIssue(error.localizedDescription)}
@@ -493,6 +516,7 @@ private final class ExplorerModel: ObservableObject {
         back.append(location);forward=[];activate(next)
     }
     func activate(_ next:ExplorerLocation){
+        folderGeneration+=1;loadingFolder=false
         location=next;query="";selectedID=nil
         if case .archive(let url)=next {loadDisk(url)}
     }
@@ -530,24 +554,39 @@ private final class ExplorerModel: ObservableObject {
         return components.count>=base.pathComponents.count && Array(components.prefix(base.pathComponents.count))==base.pathComponents
     }
     func loadDisk(_ url:URL){
-        diskItems=[]
-        guard permitted(url) else {issue=ExplorerIssue("Folder is outside the chosen archive");return}
-        do {
-            let keys:Set<URLResourceKey>=[.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey,.isAliasFileKey,.fileSizeKey]
-            let urls=try FileManager.default.contentsOfDirectory(at:url,includingPropertiesForKeys:Array(keys),options:[.skipsHiddenFiles,.skipsPackageDescendants])
-            var result:[ExplorerItem]=[]
-            for child in urls {
-                guard let values=try? child.resourceValues(forKeys:keys), values.isSymbolicLink != true,values.isAliasFile != true,permitted(child) else{continue}
-                if values.isDirectory == true {
-                    guard values.isPackage != true else{continue}
-                    result.append(ExplorerItem(id:"disk:"+child.path,name:child.lastPathComponent,detail:"Folder",kind:.directory,url:child))
-                } else if values.isRegularFile == true{
-                    let bytes=Int64(values.fileSize ?? 0)
-                    result.append(ExplorerItem(id:"disk:"+child.path,name:child.lastPathComponent,detail:child.pathExtension.uppercased()+" · "+ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file),kind:.document,url:child,bytes:bytes))
+        folderGeneration+=1
+        let generation=folderGeneration
+        diskItems=[];loadingFolder=false
+        guard let base=archiveRoot else{return}
+        loadingFolder=true
+        folderQueue.async{[weak self] in
+            var result:[ExplorerItem]=[],failure:String?
+            do{
+                let target=url.standardizedFileURL,root=base.standardizedFileURL
+                func permitted(_ path:URL)->Bool{
+                    let resolved=path.resolvingSymlinksInPath().standardizedFileURL
+                    return resolved==path.standardizedFileURL && Array(resolved.pathComponents.prefix(root.pathComponents.count))==root.pathComponents
                 }
+                guard permitted(target) else{throw ExplorerIssue("Folder is outside the chosen archive")}
+                let keys:Set<URLResourceKey>=[.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey,.isPackageKey,.isAliasFileKey,.fileSizeKey]
+                let urls=try FileManager.default.contentsOfDirectory(at:target,includingPropertiesForKeys:Array(keys),options:[.skipsHiddenFiles,.skipsPackageDescendants])
+                for child in urls{
+                    guard let values=try? child.resourceValues(forKeys:keys),values.isSymbolicLink != true,values.isAliasFile != true,permitted(child) else{continue}
+                    if values.isDirectory==true{
+                        guard values.isPackage != true else{continue}
+                        result.append(ExplorerItem(id:"disk:"+child.path,name:child.lastPathComponent,detail:"Folder",kind:.directory,url:child))
+                    }else if values.isRegularFile==true{
+                        let bytes=Int64(values.fileSize ?? 0)
+                        result.append(ExplorerItem(id:"disk:"+child.path,name:child.lastPathComponent,detail:child.pathExtension.uppercased()+" · "+ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file),kind:.document,url:child,bytes:bytes))
+                    }
+                }
+            }catch{failure="Cannot read this folder: "+error.localizedDescription}
+            DispatchQueue.main.async{[weak self] in
+                guard let self=self,self.folderGeneration==generation,self.archiveRoot==base,case .archive(let current)=self.location,current==url else{return}
+                self.loadingFolder=false;self.diskItems=result
+                if let failure=failure{self.issue=ExplorerIssue(failure)}
             }
-            diskItems=result
-        }catch{issue=ExplorerIssue("Cannot read this folder: "+error.localizedDescription)}
+        }
     }
     func scanArchive(){
         guard let base=archiveRoot,!indexing else{return}
@@ -738,7 +777,7 @@ private final class ExplorerModel: ObservableObject {
         guard case .archive(let folder)=location,permitted(folder),let base=archiveRoot else{return}
         do{
             refreshBooks()
-            guard let snapshot=sharedMixed else{throw ExplorerIssue("Verified shared catalog unavailable")}
+            guard syncAvailable,let snapshot=try MixedCatalogSnapshot.load(root:root) else{throw ExplorerIssue("Verified shared catalog unavailable")}
             let raw=try snapshot.recursiveData(id:entry.id,revision:entry.gitBlobSHA)
             let doc=try ArchiveDocument(data:raw)
             let url=try IBookDocument.destination(title:doc.title,folder:folder,archive:base)
@@ -1105,7 +1144,7 @@ private struct ExplorerView:View {
                     if model.location == .unplaced && !model.archiveIndex.complete {
                         Text("Incomplete scan — absence cannot be confirmed.").foregroundColor(.secondary).frame(maxWidth:.infinity)
                     }
-                    VStack(spacing:12){Image(systemName:model.query.isEmpty ? "folder":"magnifyingglass").font(.system(size:44,weight:.light)).foregroundColor(.secondary);Text(model.isFileSearch && model.fileSearching ? "Searching files and folders…":model.isFileSearch && !model.fileSearchResult.complete ? "No matches in scanned locations":model.location == .knowledge && model.query.isEmpty ? "Search your knowledge archive":model.query.isEmpty ? "Nothing here yet":"No matching items").font(.headline);if model.inCollections && model.query.isEmpty{Button("New Folder"){model.create()}.disabled(!model.writable)}}
+                    VStack(spacing:12){Image(systemName:model.query.isEmpty ? "folder":"magnifyingglass").font(.system(size:44,weight:.light)).foregroundColor(.secondary);Text(model.isArchive && !model.isFileSearch && model.loadingFolder ? "Loading folder…" : model.isFileSearch && model.fileSearching ? "Searching files and folders…":model.isFileSearch && !model.fileSearchResult.complete ? "No matches in scanned locations":model.location == .knowledge && model.query.isEmpty ? "Search your knowledge archive":model.query.isEmpty ? "Nothing here yet":"No matching items").font(.headline);if model.inCollections && model.query.isEmpty{Button("New Folder"){model.create()}.disabled(!model.writable)}}
                         .frame(maxWidth:.infinity)
                     Spacer()
                 }else{
@@ -1150,6 +1189,7 @@ final class LibraryExplorer {
     let window:NSWindow
     private var timer:Timer?
     private let checkpoint:WorkspaceCheckpoint
+    private let preserveCheckpoint:Bool
     private var restoring=false
     private var checkpointTimer:Timer?
     private let host=WorkspaceWebHost(frame:.zero)
@@ -1157,8 +1197,9 @@ final class LibraryExplorer {
     private let documentPane=NSView(frame:.zero)
     var activeURL:URL?{model.activeDocument}
     var isKey:Bool{window.isKeyWindow}
-    init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void,showLibrary:@escaping()->Void={},restoreArchive:Bool=true){
-        model=ExplorerModel(root:root,openDocument:openDocument,openBook:openBook,showLibrary:showLibrary,restoreArchive:restoreArchive)
+    init(root:URL,openDocument:@escaping(URL)->Void,openBook:@escaping(String)->Void,showLibrary:@escaping()->Void={},restoreArchive:Bool=true,preserveCheckpoint:Bool=false){
+        model=ExplorerModel(root:root,openDocument:openDocument,openBook:openBook,showLibrary:showLibrary,restoreArchive:restoreArchive,safeLaunch:preserveCheckpoint)
+        self.preserveCheckpoint=preserveCheckpoint
         checkpoint=WorkspaceCheckpoint(root:root)
         // Validate existing metadata before any writes, even without restoration.
         do{_=try checkpoint.load()}catch{model.issue=ExplorerIssue("Saved workspace could not be read. The original checkpoint is preserved.")}
@@ -1222,13 +1263,13 @@ final class LibraryExplorer {
         }
     }
     private func scheduleCheckpoint(){
-        guard !restoring else{return}
+        guard !restoring,!preserveCheckpoint else{return}
         checkpointTimer?.invalidate()
         checkpointTimer=Timer.scheduledTimer(withTimeInterval:0.25,repeats:false){[weak self] _ in self?.flushCheckpoint()}
     }
     func flushCheckpoint(){
         checkpointTimer?.invalidate();checkpointTimer=nil
-        guard !restoring else{return}
+        guard !restoring,!preserveCheckpoint else{return}
         do{try checkpoint.save(model.checkpoint())}catch{model.issue=ExplorerIssue("Workspace could not be saved: "+error.localizedDescription)}
     }
     func restore(appearance:NSAppearance?,open:(URL)->Void)->Bool{
@@ -1328,7 +1369,13 @@ func integratedWorkspaceSelfTest(seed:URL)throws{
     // Restore tests use the same validated file-resolution path as launch.
     guard opened==saved.tabs.map({URL(fileURLWithPath:$0.path)}),restored.activeURL==first.url else{throw ExplorerIssue("Workspace tab restore incorrect")}
     restored.hide()
-    print("PASS: integrated native workspace, two document tabs, Files return, live WebKit retention, optional separate window and checkpoint restore")
+    let checkpointURL=base.appendingPathComponent("workspace-v1.json")
+    let prior=try Data(contentsOf:checkpointURL)
+    let safe=LibraryExplorer(root:base,openDocument:{_ in},openBook:{_ in},restoreArchive:false,preserveCheckpoint:true)
+    safe.showFiles();safe.flushCheckpoint()
+    guard try Data(contentsOf:checkpointURL)==prior else{throw ExplorerIssue("Safe launch overwrote saved workspace")}
+    safe.hide()
+    print("PASS: integrated native workspace, two document tabs, Files return, live WebKit retention, optional separate window, checkpoint restore and safe-launch preservation")
 }
 
 
