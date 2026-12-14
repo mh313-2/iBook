@@ -2,13 +2,20 @@ name: Diagnose macOS runner allocation
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+      - maintenance/runner-allocation-probes
     paths:
       - '.github/workflows/diagnose-macos.yml'
 permissions: {}
 jobs:
   runner-only:
-    runs-on: macos-15
+    name: Probe ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 5
     steps:
       - name: Confirm runner starts without any repository code
