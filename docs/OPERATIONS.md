@@ -13,3 +13,6 @@ Read current HEAD, compare approved SHA, inspect job steps and logs. A successfu
 ## Local data
 
 File > Export Recovery Backup covers saved app state, not full archive/collections/book backups. For comprehensive recovery use private filesystem backup as above. Recovery restore pauses sync. For external file updates rely on revision check; no silent overwrite. Linked v1 updates only if enrolled/unchanged. If duplicates, missing, corrupt or changed, pause and investigate; don't delete or resolve automatically. Explicit unlink stops updates. Private backups are not uploaded. Recovery management UI and safer staged startup still deferred.
+
+## Hosted runner fallback candidate
+Issue #1 tracks recurring before-step cancellation. Probe run 49297097495 uses independent, credential-free macOS jobs. The macos-26-intel pool completed its probe, so the maintenance PR requests full native verification on that pool. Do not publish from the PR or merge until reviewed. If hosted pools remain unavailable, retain the exact approved release and use the same local build/test procedure on a Mac; an isolated dedicated runner is an infrastructure option, not an instruction to expose a personal Mac to arbitrary public PR workflows.
