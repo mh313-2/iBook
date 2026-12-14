@@ -42,8 +42,9 @@ jobs:
         run: bash macos/build.sh --preflight-only
   build:
     needs: preflight
-    # Standard Apple Silicon macOS 26 runner; the binary remains universal.
-    runs-on: macos-26
+    # Probe 49297097495 confirmed availability of this standard Intel pool.
+    # The binary remains universal; real M1 acceptance is still required.
+    runs-on: macos-26-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

@@ -28,7 +28,7 @@ assert '<key>CFBundleVersion</key><string>30</string>' in build
 for gate in ("--self-test", "--window-self-test", "--recursive-ui-self-test", "--workspace-ui-self-test", "--preflight-only"):
     assert gate in build, gate
 workflow = (ROOT/".github/workflows/build-macos.yml").read_text()
-assert "runs-on: macos-26" in workflow and "needs: preflight" in workflow
+assert re.search(r"(?m)^\s*runs-on: macos-26(?:-intel)?\s*$", workflow) and "needs: preflight" in workflow
 assert "github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'" in workflow
 assert "python3 tools/check_stabilization.py" in workflow
 assert 'test -n "$ACCEPTANCE_REF"' in workflow
