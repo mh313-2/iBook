@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DOCUMENT_FORMAT, type V2Document, validateDocument } from "./document";
 import { createContainer, createLesson, deleteNode, renameNode, updateLessonHtml } from "./tree";
-const cover = { kind: "summary-cover" as const, mode: "key-points" as const, summary: "Key idea", keyPoints: ["First"] };
 const doc: V2Document = { format: DOCUMENT_FORMAT, version: 2, root: { id: "root", title: "Book", kind: "container", children: [] } };
 describe("recursive Explorer operations", () => {
  it("creates a nested folder and lesson", () => {
