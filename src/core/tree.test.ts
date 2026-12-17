@@ -9,7 +9,7 @@ describe("recursive Explorer operations", () => {
   const id = children(folder)[0].id;
   const lesson = createLesson(folder, id, "Lesson");
   expect(validateDocument(lesson)).toBe(true);
-  expect(lesson.root.children[0].kind).toBe("container");
+  expect(children(lesson)[0].kind).toBe("container");
  });
  it("renames and deletes a nested item", () => {
   const folder = createContainer(doc, "root", "Old");
