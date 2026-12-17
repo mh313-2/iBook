@@ -30,21 +30,24 @@ export function validateCover(value: unknown): value is SummaryCover {
   const validPlot = (v: unknown) => {
     if (!v || typeof v !== "object" || Array.isArray(v)) return false;
     const plot = v as Record<string, unknown>;
+    const points = plot.points;
     if (Object.keys(plot).sort().join(",") !== "points,xLabel,yLabel" ||
         !validText(plot.xLabel, 60) || !validText(plot.yLabel, 60) ||
-        !Array.isArray(plot.points) || plot.points.length < 2 || plot.points.length > 200) return false;
-    return plot.points.every((pair: unknown) => Array.isArray(pair) && pair.length === 2 &&
+        !Array.isArray(points) || points.length < 2 || points.length > 200) return false;
+    return points.every((pair: unknown) => Array.isArray(pair) && pair.length === 2 &&
       pair.every(n => typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= 1e12)) &&
-      new Set(plot.points.map((pair: number[]) => pair[0])).size >= 2;
+      new Set(points.map((pair: number[]) => pair[0])).size >= 2;
   };
   const validTable = (v: unknown) => {
     if (!v || typeof v !== "object" || Array.isArray(v)) return false;
     const table = v as Record<string, unknown>;
+    const columns = table.columns;
+    const rows = table.rows;
     return Object.keys(table).sort().join(",") === "columns,rows" &&
-      Array.isArray(table.columns) && table.columns.length >= 2 && table.columns.length <= 5 &&
-      table.columns.every(x => validText(x, 80)) && Array.isArray(table.rows) &&
-      table.rows.length >= 1 && table.rows.length <= 8 &&
-      table.rows.every(row => Array.isArray(row) && row.length === table.columns!.length &&
+      Array.isArray(columns) && columns.length >= 2 && columns.length <= 5 &&
+      columns.every(x => validText(x, 80)) && Array.isArray(rows) &&
+      rows.length >= 1 && rows.length <= 8 &&
+      rows.every(row => Array.isArray(row) && row.length === columns.length &&
         row.every(cell => validText(cell, 160)));
   };
   const contentChecks: Record<string, () => boolean> = {
