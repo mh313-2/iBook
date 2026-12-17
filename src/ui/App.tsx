@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, Search, Plus, Upload, Download, PanelLeftClose, PanelLeftOpen, Network, FileText, RefreshCw } from "lucide-react";
-import { documentIdentity, listLessons, type IBookDocument } from "../core/document";
+import { documentIdentity, extractLessonText, listLessons, type IBookDocument } from "../core/document";
 import { getDocuments, saveDocument } from "../storage/database";
 import { exportIBook, importIBook } from "../storage/files";
 import { fetchPublicCatalog } from "../storage/remoteCatalog";
@@ -28,7 +28,7 @@ export function App() {
     const q = query.trim().toLocaleLowerCase();
     if (!q) return entries;
     return entries.filter(e => e.title.toLocaleLowerCase().includes(q) ||
-      listLessons(e.document).some(l => l.title.toLocaleLowerCase().includes(q) || l.path.join(" ").toLocaleLowerCase().includes(q)));
+      listLessons(e.document).some(l => l.title.toLocaleLowerCase().includes(q) || l.path.join(" ").toLocaleLowerCase().includes(q) || extractLessonText(l.html).toLocaleLowerCase().includes(q)));
   }, [entries, query]);
 
   const importFile = async (file?: File) => {
