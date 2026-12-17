@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DOCUMENT_FORMAT, type V2Document, validateDocument } from "./document";
+import { DOCUMENT_FORMAT, extractLessonText, type V2Document, validateDocument } from "./document";
 import { createContainer, createLesson, deleteNode, renameNode, updateLessonHtml } from "./tree";
 const doc: V2Document = { format: DOCUMENT_FORMAT, version: 2, root: { id: "root", title: "Book", kind: "container", children: [] } };
 describe("recursive Explorer operations", () => {
@@ -26,4 +26,10 @@ describe("recursive Explorer operations", () => {
   expect(validateDocument(updated)).toBe(true);
  });
  it("rejects deleting the book root", () => expect(() => deleteNode(doc, "root")).toThrow());
+});
+
+describe("safe lesson text extraction", () => {
+ it("normalizes whitespace and excludes executable or hidden content", () => {
+  expect(extractLessonText("<p>Hello</p><script>secret()</script><style>.x{}</style><p>world</p>")).toBe("Hello world");
+ });
 });
