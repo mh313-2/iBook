@@ -20,7 +20,7 @@ describe("recursive Explorer operations", () => {
  });
  it("updates lesson HTML without changing its identity", () => {
   const withLesson = createLesson(doc, "root", "Lesson");
-  const lesson = withLesson.root.children[0];
+  const lesson = children(withLesson)[0];
   if (lesson.kind !== "document") throw new Error("Expected lesson");
   const updated = updateLessonHtml(withLesson, lesson.id, "<h2>Updated</h2>");
   expect(children(updated)[0].id).toBe(lesson.id);
