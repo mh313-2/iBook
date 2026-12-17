@@ -133,5 +133,5 @@ export function listLessons(doc: IBookDocument): Array<{ id: string; title: stri
 export function extractLessonText(html: string): string {
   const parsed = new DOMParser().parseFromString(html, "text/html");
   parsed.querySelectorAll("script,style,noscript,template").forEach(node => node.remove());
-  return (parsed.body.textContent ?? "").replace(/\\s+/g, " ").trim();
+  return (parsed.body.textContent ?? "").replace(/\s+/g, " ").trim();
 }
