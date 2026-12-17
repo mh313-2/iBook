@@ -24,11 +24,11 @@
 
 ## W2 — product workflows
 
-- [ ] Finder-like recursive Explorer, arbitrary nesting and path breadcrumbs
-- [ ] Create folders/documents, rename, move, duplicate and delete with confirmation
+- [x] Finder-like recursive Explorer tree and nested paths
+- [x] Create folders/documents, rename and delete with confirmation (move/duplicate pending)
 - [ ] Multi-tab workspace and grouped reading history
 - [ ] Reader polish, keyboard shortcuts, auto-hiding toolbar and theme settings
-- [ ] Lesson editor with structured preview contract
+- [x] Basic lesson HTML source editor (structured preview authoring pending)
 - [ ] Import HTML as a final lesson with cover authoring
 
 ## W3 — knowledge graph and discovery
