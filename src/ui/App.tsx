@@ -4,6 +4,7 @@ import { documentIdentity, extractLessonText, listLessons, type IBookDocument } 
 import { getDocuments, saveDocument } from "../storage/database";
 import { exportIBook, importIBook } from "../storage/files";
 import { fetchPublicCatalog } from "../storage/remoteCatalog";
+import { Explorer } from "./Explorer";
 
 type Entry = { id: string; title: string; document: IBookDocument; source: "local" | "remote" };
 export function App() {
@@ -14,6 +15,7 @@ export function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("Loading your library…");
+  const [showExplorer, setShowExplorer] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const refresh = async () => {
@@ -67,16 +69,17 @@ export function App() {
     <div className="workspace">
       {!collapsed && <aside className="sidebar">
         <div className="side-heading">WORKSPACE</div>
-        <button className="nav-item active"><BookOpen size={16}/> Library <span>{entries.length}</span></button>
+        <button className={"nav-item " + (!showExplorer ? "active" : "")} onClick={() => setShowExplorer(false)}><BookOpen size={16}/> Library <span>{entries.length}</span></button>
+        <button className={"nav-item " + (showExplorer ? "active" : "")} onClick={() => setShowExplorer(true)}><FileText size={16}/> Explorer</button>
         <button className="nav-item" onClick={() => void browseCatalog()} disabled={busy}><Network size={16}/> Public library</button>
         <div className="side-divider"/>
         <div className="side-heading">YOUR BOOKS</div>
-        {entries.filter(x => x.source === "local").map(e => <button key={e.id} className={"book-link " + (selected?.id === e.id ? "chosen" : "")} onClick={() => { setSelected(e); setSelectedLesson(null); }}><BookOpen size={15}/><span>{e.title}</span></button>)}
+        {entries.filter(x => x.source === "local").map(e => <button key={e.id} className={"book-link " + (selected?.id === e.id ? "chosen" : "")} onClick={() => { setSelected(e); setSelectedLesson(null); setShowExplorer(false); }}><BookOpen size={15}/><span>{e.title}</span></button>)}
         <div className="side-spacer"/>
         <div className="storage-note"><span className="status-dot"/> Stored on this device</div>
       </aside>}
       <main className="main-area">
-        {selected && activeLesson ? <div className="reader">
+        {selected && showExplorer && selected.document.version === 2 ? <Explorer document={selected.document} readOnly={selected.source !== "local"} onSave={async document => { const identity = documentIdentity(document); await saveDocument({ id: identity.id, document, updatedAt: Date.now() }); const updated = { ...selected, ...identity, document }; setSelected(updated); setEntries(current => current.map(x => x.id === identity.id ? updated : x)); }} /> : selected && showExplorer && selected.document.version === 1 ? <div className="legacy-explorer"><h1>{selected.title}</h1><p>Legacy v1 content remains readable and exportable. Editing requires an explicit format migration, not yet enabled.</p>{listLessons(selected.document).map(lesson => <button key={lesson.id} onClick={() => { setSelectedLesson(lesson.id); setShowExplorer(false); }}><FileText size={15}/>{lesson.path.join(" / ")}</button>)}</div> : selected && activeLesson ? <div className="reader">
           <div className="reader-toolbar"><div className="breadcrumbs"><button onClick={() => setSelected(null)}>Library</button><span>/</span><span>{selected.title}</span><span>/</span><strong>{activeLesson.title}</strong></div><button className="subtle-button" onClick={() => exportIBook(selected.document)}><Download size={15}/> Export</button></div>
           <div className="lesson-layout"><nav className="lesson-nav"><div className="side-heading">CONTENTS</div>{lessons.map(l => <button key={l.id} className={"lesson-link " + (l.id === activeLesson.id ? "chosen" : "")} onClick={() => setSelectedLesson(l.id)}><FileText size={14}/><span>{l.title}</span></button>)}</nav><section className="lesson-view"><div className="lesson-heading"><span className="eyebrow">READING</span><h1>{activeLesson.title}</h1><p>{activeLesson.path.join("  /  ")}</p></div><iframe title={activeLesson.title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={sandboxLesson(activeLesson.html)}/></section></div>
         </div> : <div className="library-page">
